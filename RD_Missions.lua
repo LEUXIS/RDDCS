@@ -10,11 +10,18 @@ RD.Missions = RD.Missions or {}
 local M = RD.Missions
 
 M.CONFIG = {
-  MAX_BOARD_SIZE           = 10,   -- max open+active missions per side
-  DEFAULT_TTL_TICKS        = 2,    -- 2 * 300 s = 10 min before AI fallback
-  AI_FALLBACK_ENABLED      = true,
-  MAX_AI_FALLBACKS_PER_TICK = 2,   -- per side per 5-min tick
-  SABOTAGE_HELO_PENALTY    = 30,
+  MAX_BOARD_SIZE              = 10,   -- max open+active missions per side
+  DEFAULT_TTL_TICKS           = 2,    -- 2 * 300 s = 10 min before AI fallback
+  AI_FALLBACK_ENABLED         = true,
+  MAX_AI_FALLBACKS_PER_TICK   = 2,    -- per side per 5-min tick
+  SABOTAGE_HELO_PENALTY       = 30,
+  AI_REWARD_MULTIPLIER        = 0,    -- AI completions do not generate free supply (player-only rewards)
+  CAS_DURATION_SEC            = 1200, -- 20 min execution cap for AI CAS
+  CAP_DURATION_SEC            = 1500, -- 25 min execution cap for AI CAP
+  QUEUED_TIMEOUT_TICKS        = 2,    -- cancel AI auftrag if still PLANNED/QUEUED/REQUESTED after N ticks
+  MAX_TARGET_RETRIES          = 2,    -- max consecutive AI failures per side/type/target before cooldown
+  TARGET_RETRY_COOLDOWN_TICKS = 4,    -- cooldown ticks before retrying AI dispatch on a repeatedly failed target
+  PLAYER_PARTICIPATION_DIST_M = 30000,-- max distance from target zone to credit player in TIC_RESOLVED
   CAPS_BY_TYPE = {
     SEAD     = 3,
     STRIKE   = 3,
@@ -31,6 +38,14 @@ M.CONFIG = {
     CAP      = 25,
     RESUPPLY = 45,
   },
+  AI_SORTIE_COST = {
+    SEAD     = 15,
+    STRIKE   = 20,
+    CAS      = 15,
+    BAI      = 15,
+    CAP      = 10,
+    RESUPPLY = 0,
+  },
 }
 
 M.Board = {
@@ -39,8 +54,11 @@ M.Board = {
 }
 M.NextId = 101
 M.GroupMenus = {}
-M.PlayerMission = {}   -- playerName -> { side = sideId, id = missionId }
-M.SabotageCooldown = {} -- unitName -> lastTick
+M.PlayerMission = {}     -- playerName -> { side = sideId, id = missionId }
+M.SabotageCooldown = {}  -- unitName -> lastTick
+M.TargetRetryState = {}  -- "side:type:targetZone" -> { failures = n, cooldownUntilTick = tick }
+M.UnitPlayerName = {}    -- unitName -> playerName (fallback for Dead/Crash/Leave events)
+M.PlayerUnitName = {}    -- playerName -> unitName
 
 local function logInfo(fmt, ...)
   env.info("[MISSIONS] " .. string.format(fmt, ...))
@@ -60,6 +78,24 @@ local function enemyOf(side)
   if side == coalition.side.BLUE then return coalition.side.RED
   elseif side == coalition.side.RED then return coalition.side.BLUE
   else return coalition.side.NEUTRAL end
+end
+
+local function logRD(eventName, m, reason, extra)
+  local mId    = m and m.id or "none"
+  local mType  = m and m.type or "UNKNOWN"
+  local mSide  = m and sideName(m.side) or "NEUTRAL"
+  local mState = m and m.state or "UNKNOWN"
+  local zone   = m and m.targetZone or "UNKNOWN"
+  local suffix = (extra and extra ~= "") and (" " .. extra) or ""
+  env.info(string.format(
+    "[RD] MISSION event=%s missionId=%s type=%s side=%s zone=%s state=%s reason=%s%s",
+    tostring(eventName), tostring(mId), tostring(mType), tostring(mSide),
+    tostring(zone), tostring(mState), tostring(reason or "unspecified"), suffix
+  ))
+end
+
+local function targetKey(m)
+  return string.format("%s:%s:%s", tostring(m and m.side or ""), tostring(m and m.type or ""), tostring(m and m.targetZone or ""))
 end
 
 local function countType(sideId, mType)
@@ -129,6 +165,294 @@ local function notifyGroup(groupObj, text, dur)
   end
 end
 
+-- Check whether a SAM GROUP still has at least one alive radar/SEAD emitter unit.
+-- Falls back to any alive unit only if the group has no units tagged as SEAD/radar emitters.
+local function hasAliveSamEmitters(grp)
+  if not grp then return false end
+  local okAlive, grpAlive = pcall(function() return grp.IsAlive and grp:IsAlive() end)
+  if not okAlive or not grpAlive then return false end
+
+  local okUnits, units = pcall(function() return grp.GetUnits and grp:GetUnits() end)
+  if not okUnits or type(units) ~= "table" or #units == 0 then
+    return true
+  end
+
+  local sawEmitter = false
+  local aliveEmitter = false
+  local anyAlive = false
+
+  for _, u in ipairs(units) do
+    if u then
+      local okU, uAlive = pcall(function() return u.IsAlive and u:IsAlive() end)
+      local isAlive = okU and (uAlive == true)
+      if isAlive then anyAlive = true end
+
+      local isEmitter = false
+      local okSead, hasSead = pcall(function() return u.HasSEAD and u:HasSEAD() end)
+      if okSead and hasSead == true then
+        isEmitter = true
+      end
+      if not isEmitter and Unit and Unit.SensorType and Unit.SensorType.RADAR then
+        local okSens, hasRadarSens = pcall(function() return u.HasSensors and u:HasSensors(Unit.SensorType.RADAR) end)
+        if okSens and hasRadarSens == true then
+          isEmitter = true
+        end
+      end
+      if not isEmitter then
+        local okRad, radarOn = pcall(function() return u.GetRadar and select(1, u:GetRadar()) end)
+        if okRad and radarOn == true then
+          isEmitter = true
+        end
+      end
+
+      if isEmitter then
+        sawEmitter = true
+        if isAlive then aliveEmitter = true end
+      end
+    end
+  end
+
+  if sawEmitter then
+    return aliveEmitter
+  end
+  return anyAlive
+end
+
+local function getSpecificTargetStatic(z, targetRef)
+  if not z then return nil end
+  if targetRef and targetRef ~= "" then
+    if z.kind == "CITY" and z.cityUpgrades then
+      for slot = 1, 4 do
+        local st = z.cityUpgrades[slot]
+        if st and st.GetName and st:GetName() == targetRef then
+          if st.IsAlive and st:IsAlive() then return st end
+          return nil
+        end
+      end
+    elseif z.kind == "FOB" and z.upgradeStatics then
+      local maxLvl = (RD.CONFIG and RD.CONFIG.FOB_MAX_UPGRADE) or 3
+      for lvl = 1, maxLvl do
+        local st = z.upgradeStatics[lvl]
+        if st and st.GetName and st:GetName() == targetRef then
+          if st.IsAlive and st:IsAlive() then return st end
+          return nil
+        end
+      end
+    end
+    if STATIC and STATIC.FindByName then
+      local ok, st = pcall(function() return STATIC:FindByName(targetRef, false) end)
+      if ok and st and st.IsAlive and st:IsAlive() then
+        return st
+      end
+    end
+    return nil
+  end
+  return getZoneTargetStatic(z)
+end
+
+local function isSpecificStaticAlive(z, targetRef)
+  return getSpecificTargetStatic(z, targetRef) ~= nil
+end
+
+local function findGroupAliveByName(name)
+  if not name or name == "" then return nil, false end
+  if not GROUP or not GROUP.FindByName then return nil, false end
+  local ok, grp = pcall(function() return GROUP:FindByName(name) end)
+  if not ok or not grp then return nil, false end
+  local okA, alive = pcall(function() return grp.IsAlive and grp:IsAlive() end)
+  return grp, (okA and alive == true)
+end
+
+function M.IsTargetDead(m)
+  if not m then return false end
+  local z = RD.Zones and RD.Zones[m.targetZone]
+  if not z then return false end
+
+  if m.type == "SEAD" then
+    if z.samGroup then
+      return not hasAliveSamEmitters(z.samGroup)
+    end
+    if m.targetRef then
+      local grp, alive = findGroupAliveByName(m.targetRef)
+      if grp and alive then
+        return not hasAliveSamEmitters(grp)
+      end
+    end
+    return (z.samLevel or 0) == 0
+  elseif m.type == "STRIKE" then
+    return not isSpecificStaticAlive(z, m.targetRef)
+  elseif m.type == "BAI" then
+    if m.targetRef then
+      local grp, alive = findGroupAliveByName(m.targetRef)
+      if grp then
+        return not alive
+      end
+      local atk = RD.Zones and RD.Zones[m.targetRef]
+      if atk then
+        local activeAssault = (atk.targetName == z.name) and (atk.state == "BUILD" or atk.state == "STAGING" or atk.state == "ASSAULT")
+        return (not activeAssault) and (z.attackerName ~= m.targetRef)
+      end
+    end
+    return z.attackerName == nil and z.state ~= "THREATENED"
+  elseif m.type == "CAS" then
+    if m.targetRef and m.targetRef ~= z.name then
+      local grp, alive = findGroupAliveByName(m.targetRef)
+      if grp then
+        return not alive
+      end
+    end
+    return z.owner == m.side and z.state ~= "ASSAULT" and z.state ~= "THREATENED"
+  elseif m.type == "RESUPPLY" then
+    return z.owner == m.side
+  elseif m.type == "CAP" then
+    return true
+  end
+
+  return false
+end
+
+local function cancelAuftrag(m, reason)
+  if not m or not m.auftrag then return end
+  local auf = m.auftrag
+  m.auftrag = nil
+  local ok, err = pcall(function()
+    if auf.IsNotOver and auf:IsNotOver() then
+      auf:Cancel()
+    elseif auf.Cancel then
+      auf:Cancel()
+    end
+  end)
+  if not ok then
+    logWarn("Failed to cancel auftrag for mission #%s: %s", tostring(m.id), tostring(err))
+  end
+  logRD("CANCELLED", m, reason or "auftrag_cancelled")
+end
+
+local function recordTargetFailure(m)
+  if not m then return end
+  local key = targetKey(m)
+  local curTick = RD.HeartbeatTicks or 0
+  local st = M.TargetRetryState[key] or { failures = 0, cooldownUntilTick = 0 }
+  st.failures = (st.failures or 0) + 1
+  if st.failures >= (M.CONFIG.MAX_TARGET_RETRIES or 2) then
+    st.cooldownUntilTick = curTick + (M.CONFIG.TARGET_RETRY_COOLDOWN_TICKS or 4)
+  end
+  M.TargetRetryState[key] = st
+end
+
+local function failMission(m, reason, recordRetry)
+  if not m or m.state == "DONE" or m.state == "FAILED" then return end
+  cancelAuftrag(m, reason)
+  if m.assignedTo and M.PlayerMission[m.assignedTo] and M.PlayerMission[m.assignedTo].id == m.id then
+    M.PlayerMission[m.assignedTo] = nil
+  end
+  m.state = "FAILED"
+  if recordRetry then
+    recordTargetFailure(m)
+  end
+  logRD("FAILED", m, reason or "failed")
+end
+
+local function deductAISortieCost(sideId, mType, targetZoneName)
+  local cost = (M.CONFIG.AI_SORTIE_COST and M.CONFIG.AI_SORTIE_COST[mType]) or 0
+  if cost <= 0 then return true, 0, "free" end
+
+  local bestBase = nil
+  local bestSupply = -1
+  for _, z in ipairs(RD.ZoneList or {}) do
+    if z and z.owner == sideId and (z.kind == "AIRBASE" or z.kind == "FARP") then
+      local s = z.supply or 0
+      if s > bestSupply then
+        bestSupply = s
+        bestBase = z
+      end
+    end
+  end
+
+  local pool = (RD.ExportPool and RD.ExportPool[sideId]) or 0
+  local baseAvail = (bestBase and (bestBase.supply or 0)) or 0
+
+  if bestBase and baseAvail >= cost then
+    bestBase.supply = math.max(0, baseAvail - cost)
+    return true, cost, bestBase.name
+  elseif pool >= cost then
+    RD.ExportPool[sideId] = math.max(0, pool - cost)
+    return true, cost, "ExportPool"
+  elseif bestBase and (baseAvail + pool) >= cost then
+    local fromPool = cost - baseAvail
+    bestBase.supply = 0
+    if RD.ExportPool then
+      RD.ExportPool[sideId] = math.max(0, pool - fromPool)
+    end
+    return true, cost, bestBase.name .. "+ExportPool"
+  end
+
+  return false, cost, "insufficient_supply"
+end
+
+local function extractPlayerName(EventData)
+  if not EventData then return nil end
+  if type(EventData.IniPlayerName) == "string" and EventData.IniPlayerName ~= "" then
+    return EventData.IniPlayerName
+  end
+  local u = EventData.IniUnit
+  if u and u.GetPlayerName then
+    local ok, pName = pcall(function() return u:GetPlayerName() end)
+    if ok and type(pName) == "string" and pName ~= "" then
+      return pName
+    end
+  end
+  local uName = EventData.IniDCSUnitName or EventData.IniUnitName
+  if not uName and u and u.GetName then
+    local ok, n = pcall(function() return u:GetName() end)
+    if ok then uName = n end
+  end
+  if uName and M.UnitPlayerName[uName] then
+    return M.UnitPlayerName[uName]
+  end
+  return nil
+end
+
+local function isPlayerVerifiedParticipant(m, zone)
+  if not m or m.state ~= "PLAYER_ASSIGNED" or not m.assignedTo then return false end
+  if m.playerParticipated then return true end
+  local uName = M.PlayerUnitName[m.assignedTo]
+  if not uName or not UNIT or not UNIT.FindByName then return false end
+  local ok, u = pcall(function() return UNIT:FindByName(uName) end)
+  if not ok or not u then return false end
+  local okAlive, alive = pcall(function() return u:IsAlive() end)
+  if not okAlive or not alive then return false end
+  if zone and zone.coord then
+    local okDist, dist = pcall(function()
+      local uc = u:GetCoordinate()
+      return uc and uc:Get2DDistance(zone.coord) or nil
+    end)
+    if okDist and dist and dist <= (M.CONFIG.PLAYER_PARTICIPATION_DIST_M or 30000) then
+      return true
+    end
+  end
+  return false
+end
+
+local function reopenPlayerMission(playerName, reason)
+  local ref = playerName and M.PlayerMission[playerName]
+  if not ref then return end
+  M.PlayerMission[playerName] = nil
+  local m = findMissionById(ref.id)
+  if m and m.state == "PLAYER_ASSIGNED" then
+    m.assignedTo = nil
+    m.playerParticipated = nil
+    if M.IsMissionStillValid(m) then
+      m.state = "OPEN"
+      m.expiresAtTick = (RD.HeartbeatTicks or 0) + 1
+      logRD("REOPENED", m, reason, string.format("player=%q", tostring(playerName)))
+      logInfo("Reopened mission #%d (%s -> %s) after %s (%s)", m.id, m.type, m.targetZone, tostring(playerName), tostring(reason))
+    else
+      failMission(m, tostring(reason) .. "_invalid", false)
+    end
+  end
+end
+
 -- ============================================================================
 -- 1. MISSION CREATION & VALIDATION
 -- ============================================================================
@@ -165,18 +489,21 @@ function M.AddMission(sideId, mType, z, targetRef, coord, desc)
 end
 
 function M.IsMissionStillValid(m)
-  local z = RD.Zones[m.targetZone]
+  local z = RD.Zones and RD.Zones[m.targetZone]
   if not z then return false end
 
   if m.type == "SEAD" then
-    return z.owner == enemyOf(m.side) and (z.samLevel or 0) >= 1 and z.samGroup and z.samGroup:IsAlive()
+    return z.owner == enemyOf(m.side) and (z.samLevel or 0) >= 1 and z.samGroup and hasAliveSamEmitters(z.samGroup)
   elseif m.type == "STRIKE" then
     if z.owner ~= enemyOf(m.side) then return false end
-    local st = getZoneTargetStatic(z)
-    return st ~= nil
+    return isSpecificStaticAlive(z, m.targetRef)
   elseif m.type == "CAS" then
     return z.state == "ASSAULT" or z.state == "THREATENED"
   elseif m.type == "BAI" then
+    if m.targetRef then
+      local grp, alive = findGroupAliveByName(m.targetRef)
+      if grp then return alive end
+    end
     return z.state == "THREATENED" or (z.attackerName ~= nil)
   elseif m.type == "CAP" then
     return z.state == "ASSAULT" or z.state == "THREATENED" or z.hop == 0
@@ -218,60 +545,113 @@ end
 -- ============================================================================
 -- 2. COMPLETION, REWARDS & AI FALLBACK (AUFTRAG)
 -- ============================================================================
-function M.CompleteMission(m, byPlayer)
-  if not m or m.state == "DONE" or m.state == "FAILED" then return end
+function M.CompleteMission(m, byPlayer, reason)
+  if not m or m.state == "DONE" or m.state == "FAILED" then return false end
+
+  -- Direct target-death verification before completing combat missions
+  if m.type == "SEAD" or m.type == "STRIKE" or m.type == "CAS" or m.type == "BAI" then
+    if not M.IsTargetDead(m) then
+      logRD("FAILED", m, "target_still_alive_on_complete_check", string.format("by=%q", tostring(byPlayer or "AI")))
+      return false
+    end
+  end
+
+  if m.auftrag then
+    cancelAuftrag(m, "mission_completed")
+  end
+
   m.state = "DONE"
+  M.TargetRetryState[targetKey(m)] = nil
 
   if m.assignedTo and M.PlayerMission[m.assignedTo] and M.PlayerMission[m.assignedTo].id == m.id then
     M.PlayerMission[m.assignedTo] = nil
   end
 
-  local reward = m.rewardSupply or 30
-  local poolCap = RD.CONFIG.EXPORT_POOL_MAX + ((RD.SideBonuses[m.side] and RD.SideBonuses[m.side].poolCapBonus) or 0)
-  RD.ExportPool[m.side] = math.min(poolCap, (RD.ExportPool[m.side] or 0) + reward)
+  local isPlayer = (type(byPlayer) == "string" and byPlayer ~= "" and byPlayer ~= "AI Squadron" and byPlayer ~= "AI Flight")
+  local baseReward = m.rewardSupply or 30
+  local reward = isPlayer and baseReward or math.floor(baseReward * (M.CONFIG.AI_REWARD_MULTIPLIER or 0))
 
-  if m.type == "RESUPPLY" then
-    local z = RD.Zones[m.targetZone]
+  if reward > 0 and RD.ExportPool then
+    local poolBase = (RD.CONFIG and RD.CONFIG.EXPORT_POOL_MAX) or 500
+    local poolBonus = (RD.SideBonuses and RD.SideBonuses[m.side] and RD.SideBonuses[m.side].poolCapBonus) or 0
+    local poolCap = poolBase + poolBonus
+    RD.ExportPool[m.side] = math.min(poolCap, (RD.ExportPool[m.side] or 0) + reward)
+  end
+
+  if m.type == "RESUPPLY" and reward > 0 then
+    local z = RD.Zones and RD.Zones[m.targetZone]
     if z and z.owner == m.side then
-      z.supply = math.min(RD.CONFIG.MAX_SUPPLY, z.supply + reward)
+      local maxSup = (RD.CONFIG and RD.CONFIG.MAX_SUPPLY) or 200
+      z.supply = math.min(maxSup, (z.supply or 0) + reward)
       if z.state == "RESUPPLY" then z.state = "IDLE" end
     end
   end
 
   local who = byPlayer or "AI Flight"
-  logInfo("Mission #%d (%s -> %s) COMPLETED by %s (+%d supply)", m.id, m.type, m.targetZone, who, reward)
-  notifyCoalition(m.side, string.format("Mission #%d (%s at %s) COMPLETE by %s! (+%d supply)",
-    m.id, m.type, m.targetZone, who, reward), 10)
+  logRD("COMPLETED", m, reason or (isPlayer and "player_completed" or "ai_completed"),
+    string.format("by=%q reward=%d", tostring(who), reward))
+  if reward > 0 then
+    logInfo("Mission #%d (%s -> %s) COMPLETED by %s (+%d supply)", m.id, m.type, m.targetZone, who, reward)
+    notifyCoalition(m.side, string.format("Mission #%d (%s at %s) COMPLETE by %s! (+%d supply)",
+      m.id, m.type, m.targetZone, who, reward), 10)
+  else
+    logInfo("Mission #%d (%s -> %s) COMPLETED by %s (no supply payout)", m.id, m.type, m.targetZone, who)
+    notifyCoalition(m.side, string.format("Mission #%d (%s at %s) COMPLETE by %s.",
+      m.id, m.type, m.targetZone, who), 10)
+  end
+  return true
 end
 
 local function dispatchAIFallback(m)
-  local chief = RD.Chiefs[m.side]
-  local z = RD.Zones[m.targetZone]
+  local chief = RD.Chiefs and RD.Chiefs[m.side]
+  local z = RD.Zones and RD.Zones[m.targetZone]
   if not chief or not chief.commander or not z then return false end
 
+  local curTick = RD.HeartbeatTicks or 0
+  local rKey = targetKey(m)
+  local retry = M.TargetRetryState[rKey]
+  if retry and (retry.cooldownUntilTick or 0) > 0 then
+    if curTick < retry.cooldownUntilTick then
+      m.expiresAtTick = math.max(m.expiresAtTick or 0, retry.cooldownUntilTick)
+      return false
+    else
+      M.TargetRetryState[rKey] = nil
+    end
+  end
+
+  if not M.IsMissionStillValid(m) then return false end
+
   local auftrag = nil
-  if m.type == "SEAD" and z.samGroup and z.samGroup:IsAlive() then
+  if m.type == "SEAD" and z.samGroup and hasAliveSamEmitters(z.samGroup) then
     auftrag = AUFTRAG:NewSEAD(z.samGroup, 25000)
   elseif m.type == "STRIKE" then
-    local st = getZoneTargetStatic(z)
+    local st = getSpecificTargetStatic(z, m.targetRef)
     if st then
       auftrag = AUFTRAG:NewSTRIKE(st, 15000)
     end
   elseif m.type == "CAS" then
     auftrag = AUFTRAG:NewCAS(z.zone, 12000)
+    if auftrag and auftrag.SetDuration then
+      auftrag:SetDuration(M.CONFIG.CAS_DURATION_SEC or 1200)
+    end
   elseif m.type == "BAI" then
     local targetCoord = m.coord and COORDINATE:New(m.coord.x, 0, m.coord.z) or z.coord
     auftrag = AUFTRAG:NewBOMBING(targetCoord, 12000)
   elseif m.type == "CAP" then
     auftrag = AUFTRAG:NewCAP(z.zone, 20000)
+    if auftrag and auftrag.SetDuration then
+      auftrag:SetDuration(M.CONFIG.CAP_DURATION_SEC or 1500)
+    end
   elseif m.type == "RESUPPLY" then
     -- Virtual pool transfer fallback if no player flew it within TTL
-    if (RD.ExportPool[m.side] or 0) >= 25 then
+    if RD.ExportPool and (RD.ExportPool[m.side] or 0) >= 25 then
       RD.ExportPool[m.side] = RD.ExportPool[m.side] - 25
-      z.supply = math.min(RD.CONFIG.MAX_SUPPLY, z.supply + 25)
+      local maxSup = (RD.CONFIG and RD.CONFIG.MAX_SUPPLY) or 200
+      z.supply = math.min(maxSup, (z.supply or 0) + 25)
       if z.state == "RESUPPLY" then z.state = "IDLE" end
-      logInfo("AI Logistics fallback resupplied %s (+25 from Export Pool)", z.name)
       m.state = "DONE"
+      logRD("COMPLETED", m, "ai_logistics_pool_transfer", "amount=25")
+      logInfo("AI Logistics fallback resupplied %s (+25 from Export Pool)", z.name)
       return true
     end
     return false
@@ -279,27 +659,58 @@ local function dispatchAIFallback(m)
 
   if not auftrag then return false end
 
+  local paid, sortieCost, costSource = deductAISortieCost(m.side, m.type, m.targetZone)
+  if not paid then
+    logRD("CANCELLED", m, "insufficient_supply_for_ai_sortie", string.format("cost=%d", sortieCost or 0))
+    return false
+  end
+
   m.state = "AI_ACTIVE"
   m.auftrag = auftrag
+  m.dispatchedTick = curTick
+  m.queuedSinceTick = curTick
 
-  function auftrag:OnAfterDone()
-    M.CompleteMission(m, "AI Squadron")
-  end
-  function auftrag:OnAfterFailed()
-    if m.state == "AI_ACTIVE" then
-      m.state = "FAILED"
-      logInfo("AI Fallback Mission #%d (%s -> %s) FAILED.", m.id, m.type, m.targetZone)
+  -- Verified in Moose.lua: AUFTRAG FSM transitions Success (L177391/L182014),
+  -- Failed (L177392/L182056), Cancel (L177389/L181881). Do NOT use OnAfterDone.
+  function auftrag:OnAfterSuccess(From, Event, To)
+    if m.state ~= "AI_ACTIVE" then return end
+    m.auftrag = nil
+    if m.type == "CAP" or M.IsTargetDead(m) then
+      M.CompleteMission(m, "AI Squadron", "auftrag_success_verified")
+    else
+      failMission(m, "auftrag_success_but_target_alive", true)
     end
   end
-  function auftrag:OnAfterCancel()
-    if m.state == "AI_ACTIVE" then
-      m.state = "FAILED"
+
+  function auftrag:OnAfterFailed(From, Event, To)
+    if m.state ~= "AI_ACTIVE" then return end
+    m.auftrag = nil
+    failMission(m, "auftrag_failed", true)
+    logInfo("AI Fallback Mission #%d (%s -> %s) FAILED.", m.id, m.type, m.targetZone)
+  end
+
+  function auftrag:OnAfterCancel(From, Event, To)
+    if m.state ~= "AI_ACTIVE" then return end
+    m.auftrag = nil
+    if m.type == "CAP" then
+      local dur = self.durationExe
+      local tExe = self.Texecuting
+      if dur and tExe and timer and timer.getAbsTime and (timer.getAbsTime() - tExe) >= (dur - 5) then
+        M.CompleteMission(m, "AI Squadron", "cap_duration_complete")
+      else
+        failMission(m, "cap_cancelled_early", true)
+      end
+    elseif M.IsTargetDead(m) then
+      M.CompleteMission(m, "AI Squadron", "auftrag_cancelled_target_dead")
+    else
+      failMission(m, "auftrag_cancelled_target_alive", true)
     end
   end
 
   chief.commander:AddMission(auftrag)
-  logInfo("AI Fallback DISPATCHED: #%d [%s] %s -> %s via CHIEF",
-    m.id, sideName(m.side), m.type, m.targetZone)
+  logRD("DISPATCH", m, "ai_fallback", string.format("sortieCost=%d costSource=%s", sortieCost or 0, tostring(costSource)))
+  logInfo("AI Fallback DISPATCHED: #%d [%s] %s -> %s via CHIEF (cost=%d from %s)",
+    m.id, sideName(m.side), m.type, m.targetZone, sortieCost or 0, tostring(costSource))
   return true
 end
 
@@ -313,12 +724,38 @@ function M.ProcessBoardTick()
 
     for _, m in ipairs(board) do
       if m.state == "DONE" or m.state == "FAILED" then
-        -- prune finished missions
+        if m.auftrag then
+          cancelAuftrag(m, "prune_finished")
+        end
       elseif not M.IsMissionStillValid(m) then
-        if m.state == "PLAYER_ASSIGNED" then
-          M.CompleteMission(m, m.assignedTo)
+        -- Never grant reward-on-invalid; cancel any bound auftrag and release slot immediately
+        failMission(m, "invalidated", false)
+      elseif m.state == "AI_ACTIVE" then
+        local auf = m.auftrag
+        if not auf then
+          failMission(m, "orphan_ai_active_no_auftrag", false)
         else
-          m.state = "FAILED"
+          local isWaitingAssets = (auf.IsPlanned and auf:IsPlanned())
+            or (auf.IsQueued and auf:IsQueued())
+            or (auf.IsRequested and auf:IsRequested())
+          if isWaitingAssets and (curTick - (m.queuedSinceTick or m.dispatchedTick or curTick)) >= (M.CONFIG.QUEUED_TIMEOUT_TICKS or 2) then
+            failMission(m, "queued_timeout_no_assets", true)
+          elseif auf.IsOver and auf:IsOver() then
+            m.auftrag = nil
+            if m.type ~= "CAP" and M.IsTargetDead(m) then
+              M.CompleteMission(m, "AI Squadron", "auftrag_over_target_dead")
+            else
+              failMission(m, "auftrag_over_target_alive", true)
+            end
+          else
+            if not isWaitingAssets then
+              m.queuedSinceTick = nil
+            end
+            env.info(string.format("[RD] AI_ACTIVE missionId=%s type=%s side=%s zone=%s state=%s auftragStatus=%s",
+              tostring(m.id), tostring(m.type), sideName(m.side), tostring(m.targetZone),
+              tostring(m.state), tostring(auf.status or "UNKNOWN")))
+            table.insert(kept, m)
+          end
         end
       elseif m.state == "OPEN" and M.CONFIG.AI_FALLBACK_ENABLED and curTick >= (m.expiresAtTick or 0) then
         if aiDispatched < (M.CONFIG.MAX_AI_FALLBACKS_PER_TICK or 2) then
@@ -532,15 +969,29 @@ function M.OnCampaignEvent(evName, zone, extra)
       string.format("CAS: Repel %s assault at %s", atk.name, zone.name))
   elseif evName == "SAM_DESTROYED" and zone then
     for _, m in ipairs(M.Board[enemyOf(zone.owner)] or {}) do
-      if m.type == "SEAD" and m.targetZone == zone.name and (m.state == "OPEN" or m.state == "PLAYER_ASSIGNED") then
-        M.CompleteMission(m, m.assignedTo)
+      if m.type == "SEAD" and m.targetZone == zone.name then
+        if m.state == "PLAYER_ASSIGNED" then
+          M.CompleteMission(m, m.assignedTo, "sam_destroyed")
+        elseif m.state == "AI_ACTIVE" then
+          M.CompleteMission(m, "AI Squadron", "sam_destroyed")
+        elseif m.state == "OPEN" then
+          m.state = "FAILED"
+          logRD("CANCELLED", m, "sam_destroyed_unclaimed")
+        end
       end
     end
   elseif evName == "UPGRADE_DESTROYED" and zone and extra then
     for _, m in ipairs(M.Board[enemyOf(zone.owner)] or {}) do
-      if m.type == "STRIKE" and m.targetZone == zone.name and (m.state == "OPEN" or m.state == "PLAYER_ASSIGNED") then
-        if m.targetRef == extra.deadName or not getZoneTargetStatic(zone) then
-          M.CompleteMission(m, m.assignedTo)
+      if m.type == "STRIKE" and m.targetZone == zone.name then
+        if m.targetRef == extra.deadName or M.IsTargetDead(m) then
+          if m.state == "PLAYER_ASSIGNED" then
+            M.CompleteMission(m, m.assignedTo, "upgrade_destroyed")
+          elseif m.state == "AI_ACTIVE" then
+            M.CompleteMission(m, "AI Squadron", "upgrade_destroyed")
+          elseif m.state == "OPEN" then
+            m.state = "FAILED"
+            logRD("CANCELLED", m, "upgrade_destroyed_unclaimed")
+          end
         end
       end
     end
@@ -548,10 +999,10 @@ function M.OnCampaignEvent(evName, zone, extra)
     for _, sideId in ipairs({ coalition.side.BLUE, coalition.side.RED }) do
       for _, m in ipairs(M.Board[sideId] or {}) do
         if (m.type == "CAS" or m.type == "BAI" or m.type == "CAP") and m.targetZone == zone.name then
-          if m.state == "PLAYER_ASSIGNED" and sideId == extra.winnerSide then
-            M.CompleteMission(m, m.assignedTo)
-          elseif m.state == "OPEN" or m.state == "PLAYER_ASSIGNED" then
-            m.state = "FAILED"
+          if m.state == "PLAYER_ASSIGNED" and sideId == extra.winnerSide and isPlayerVerifiedParticipant(m, zone) then
+            M.CompleteMission(m, m.assignedTo, "tic_resolved_player_verified")
+          elseif m.state == "OPEN" or m.state == "PLAYER_ASSIGNED" or m.state == "AI_ACTIVE" then
+            failMission(m, "tic_resolved_no_reward", false)
           end
         end
       end
@@ -567,10 +1018,24 @@ function M.StartEvents()
   M.EventHandler:HandleEvent(EVENTS.PlayerEnterAircraft)
   M.EventHandler:HandleEvent(EVENTS.Land)
   M.EventHandler:HandleEvent(EVENTS.MarkChange)
+  M.EventHandler:HandleEvent(EVENTS.PlayerLeaveUnit)
+  M.EventHandler:HandleEvent(EVENTS.Crash)
+  M.EventHandler:HandleEvent(EVENTS.Dead)
+  M.EventHandler:HandleEvent(EVENTS.Ejection)
+  M.EventHandler:HandleEvent(EVENTS.PilotDead)
+  M.EventHandler:HandleEvent(EVENTS.Kill)
 
   function M.EventHandler:OnEventPlayerEnterAircraft(EventData)
     local u = EventData and EventData.IniUnit
-    if u then buildPlayerMenu(u) end
+    if u then
+      local pName = extractPlayerName(EventData)
+      local uName = u.GetName and u:GetName() or nil
+      if pName and uName then
+        M.UnitPlayerName[uName] = pName
+        M.PlayerUnitName[pName] = uName
+      end
+      buildPlayerMenu(u)
+    end
   end
 
   function M.EventHandler:OnEventLand(EventData)
@@ -581,10 +1046,59 @@ function M.StartEvents()
     if not ref then return end
     local m = findMissionById(ref.id)
     if m and m.type == "RESUPPLY" and m.state == "PLAYER_ASSIGNED" then
-      local z = RD.Zones[m.targetZone]
+      local z = RD.Zones and RD.Zones[m.targetZone]
       if z and z.zone:IsCoordinateInZone(u:GetCoordinate()) then
-        M.CompleteMission(m, pName)
+        M.CompleteMission(m, pName, "resupply_landed_in_zone")
       end
+    end
+  end
+
+  local function handlePlayerLossEvent(EventData, reason)
+    local pName = extractPlayerName(EventData)
+    local uName = EventData and (EventData.IniDCSUnitName or EventData.IniUnitName) or nil
+    if not uName and EventData and EventData.IniUnit and EventData.IniUnit.GetName then
+      local ok, n = pcall(function() return EventData.IniUnit:GetName() end)
+      if ok then uName = n end
+    end
+    if pName and M.PlayerMission[pName] then
+      reopenPlayerMission(pName, reason)
+    end
+    if uName and M.UnitPlayerName[uName] then
+      local mapped = M.UnitPlayerName[uName]
+      M.UnitPlayerName[uName] = nil
+      if M.PlayerUnitName[mapped] == uName then
+        M.PlayerUnitName[mapped] = nil
+      end
+    end
+  end
+
+  function M.EventHandler:OnEventPlayerLeaveUnit(EventData)
+    handlePlayerLossEvent(EventData, "player_leave_unit")
+  end
+
+  function M.EventHandler:OnEventCrash(EventData)
+    handlePlayerLossEvent(EventData, "player_crash")
+  end
+
+  function M.EventHandler:OnEventDead(EventData)
+    handlePlayerLossEvent(EventData, "player_dead")
+  end
+
+  function M.EventHandler:OnEventEjection(EventData)
+    handlePlayerLossEvent(EventData, "player_ejection")
+  end
+
+  function M.EventHandler:OnEventPilotDead(EventData)
+    handlePlayerLossEvent(EventData, "player_pilot_dead")
+  end
+
+  function M.EventHandler:OnEventKill(EventData)
+    local pName = extractPlayerName(EventData)
+    local ref = pName and M.PlayerMission[pName]
+    if not ref then return end
+    local m = findMissionById(ref.id)
+    if m and m.state == "PLAYER_ASSIGNED" then
+      m.playerParticipated = true
     end
   end
 
@@ -628,24 +1142,43 @@ end
 -- 5. PERSISTENCE SERIALIZATION
 -- ============================================================================
 function M.Serialize()
-  local out = { nextId = M.NextId, blue = {}, red = {} }
+  local curTick = RD.HeartbeatTicks or 0
+  local retryCopy = {}
+  for k, v in pairs(M.TargetRetryState or {}) do
+    if type(v) == "table" and ((v.cooldownUntilTick or 0) > curTick or (v.failures or 0) > 0) then
+      retryCopy[k] = {
+        failures = v.failures or 0,
+        cooldownUntilTick = v.cooldownUntilTick or 0,
+        remainingCooldown = math.max(0, (v.cooldownUntilTick or 0) - curTick),
+      }
+    end
+  end
+
+  local out = {
+    nextId = M.NextId,
+    heartbeatTicks = curTick,
+    targetRetryState = retryCopy,
+    blue = {},
+    red = {},
+  }
   for _, sideId in ipairs({ coalition.side.BLUE, coalition.side.RED }) do
     local key = (sideId == coalition.side.BLUE) and "blue" or "red"
     for _, m in ipairs(M.Board[sideId] or {}) do
       if m.state == "OPEN" or m.state == "PLAYER_ASSIGNED" or m.state == "AI_ACTIVE" then
         table.insert(out[key], {
-          id            = m.id,
-          side          = m.side,
-          type          = m.type,
-          state         = (m.state == "AI_ACTIVE") and "OPEN" or m.state,
-          targetZone    = m.targetZone,
-          targetRef     = m.targetRef,
-          coord         = m.coord,
-          description   = m.description,
-          createdTick   = m.createdTick,
-          expiresAtTick = m.expiresAtTick,
-          assignedTo    = m.assignedTo,
-          rewardSupply  = m.rewardSupply,
+          id             = m.id,
+          side           = m.side,
+          type           = m.type,
+          state          = (m.state == "AI_ACTIVE") and "OPEN" or m.state,
+          targetZone     = m.targetZone,
+          targetRef      = m.targetRef,
+          coord          = m.coord,
+          description    = m.description,
+          createdTick    = m.createdTick,
+          expiresAtTick  = m.expiresAtTick,
+          remainingTicks = math.max(0, (m.expiresAtTick or curTick) - curTick),
+          assignedTo     = m.assignedTo,
+          rewardSupply   = m.rewardSupply,
         })
       end
     end
@@ -659,12 +1192,50 @@ function M.Restore(saved)
   M.Board[coalition.side.BLUE] = {}
   M.Board[coalition.side.RED]  = {}
   M.PlayerMission = {}
+  M.TargetRetryState = {}
+
+  -- Restore HeartbeatTicks if saved (backward-compatible with older saves lacking heartbeatTicks)
+  local hadHeartbeatTicks = (type(saved.heartbeatTicks) == "number")
+  if hadHeartbeatTicks and saved.heartbeatTicks > (RD.HeartbeatTicks or 0) then
+    RD.HeartbeatTicks = saved.heartbeatTicks
+  end
+  local curTick = RD.HeartbeatTicks or 0
+  local defaultTtl = M.CONFIG.DEFAULT_TTL_TICKS or 2
+
+  if type(saved.targetRetryState) == "table" then
+    for k, v in pairs(saved.targetRetryState) do
+      if type(v) == "table" then
+        local cdUntil = v.cooldownUntilTick or 0
+        if type(v.remainingCooldown) == "number" then
+          cdUntil = curTick + math.max(0, v.remainingCooldown)
+        elseif not hadHeartbeatTicks and cdUntil > curTick + (M.CONFIG.TARGET_RETRY_COOLDOWN_TICKS or 4) then
+          cdUntil = curTick + (M.CONFIG.TARGET_RETRY_COOLDOWN_TICKS or 4)
+        end
+        M.TargetRetryState[k] = {
+          failures = v.failures or 0,
+          cooldownUntilTick = cdUntil,
+        }
+      end
+    end
+  end
 
   for _, pair in ipairs({ { coalition.side.BLUE, "blue" }, { coalition.side.RED, "red" } }) do
     local sideId, key = pair[1], pair[2]
     for _, m in ipairs(saved[key] or {}) do
       if M.IsMissionStillValid(m) then
         m.auftrag = nil
+        m.dispatchedTick = nil
+        m.queuedSinceTick = nil
+        m.playerParticipated = nil
+        if type(m.remainingTicks) == "number" then
+          m.expiresAtTick = curTick + math.max(0, m.remainingTicks)
+        elseif not hadHeartbeatTicks then
+          -- Rebase legacy saves whose expiresAtTick came from a previous session's HeartbeatTicks
+          if (m.expiresAtTick or 0) > (curTick + defaultTtl) or (m.expiresAtTick or 0) < curTick then
+            m.createdTick = curTick
+            m.expiresAtTick = curTick + defaultTtl
+          end
+        end
         table.insert(M.Board[sideId], m)
         if m.state == "PLAYER_ASSIGNED" and m.assignedTo then
           M.PlayerMission[m.assignedTo] = { side = sideId, id = m.id }
@@ -672,5 +1243,6 @@ function M.Restore(saved)
       end
     end
   end
-  logInfo("Restored missions: BLUE=%d, RED=%d", #M.Board[coalition.side.BLUE], #M.Board[coalition.side.RED])
+  logInfo("Restored missions: BLUE=%d, RED=%d (heartbeatTicks=%d)",
+    #M.Board[coalition.side.BLUE], #M.Board[coalition.side.RED], curTick)
 end
