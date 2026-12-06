@@ -17,7 +17,7 @@ RD.CONFIG = {
   DCS_INSTALL_FOLDER     = "C:\\Program Files\\Eagle Dynamics\\DCS World",
   SAVE_SUBDIR            = "Missions\\Saves\\",
   SAVE_FILE_PREFIX       = "RealismoDinamico_",
-  SAVE_VERSION           = 1,
+  SAVE_VERSION           = 2, -- WS4: bumped v1 -> v2 for build queue, lowSupply, modeOverride, supplyMissions
 
   -- Zone Prefixes & Airbases (case-insensitive prefix matching)
   PLAY_AREA_PREFIX       = "zona",
@@ -140,6 +140,33 @@ RD.CONFIG = {
   AIRBASE_BLOCKED_THRESHOLD       = 2,     -- emit AIRBASE_ALERT when blockedCount > N (i.e. 3+ blocked)
   AIRBASE_CONGESTION_CHECK_SEC    = 60,    -- min interval between congestion scans
   AIRBASE_ALERT_COOLDOWN_SEC      = 180,   -- min interval between repeated alerts for the same airbase
+
+  -- WS4: Economy Pacing, Mode Rules, Build Queue, Sinks & Physical Supply
+  SAM_MODE_MAX_LEVEL          = { Normal = 3, Supply = 2, Export = 0, Override = 3 }, -- Export sells/skips SAMs
+  SAM_SIDE_CAP                = { [1] = 8, [2] = 5, [3] = 2 }, -- per-side cap for SSAM / MSAM / LSAM
+  FOB_MODE_MAX_UPGRADE        = { Normal = 3, Supply = 2, Export = 0, Override = 3 },
+  WS4_CITY_UPGRADE_COST       = 160,   -- local-supply cost (no instant global pool)
+  BUILD_TICKS_PER_COST        = 0.04,  -- proportional build time: 25->1, 50->2, 100->4, 160->7 ticks
+  BUILD_MIN_TICKS             = 1,
+  BUILD_MAX_TICKS             = 16,
+  SELL_DEFENSE_REFUND_RATIO   = 0.50,  -- refund when Export zone sells excess SAMs
+  UPKEEP_SAM_PER_LEVEL        = { [1] = 1.0, [2] = 2.0, [3] = 3.5 },
+  UPKEEP_FOB_UPG_PER_LVL      = 0.8,
+  UPKEEP_CITY_UPG_PER_SLOT    = 1.2,
+  UPKEEP_AIRBASE_BASE         = 2.0,
+  REPAIR_SUPPLY_PER_TICK      = 5.0,   -- supply cost per tick while REPAIRING
+  AIRFRAME_REPLACE_COST       = 15,    -- supply cost to replace 1 lost airframe
+  DEFAULT_SORTIE_COST         = 8,     -- default supply cost for RD.ChargeSortieCost
+  LOW_SUPPLY_ENTER_THRESHOLD  = 25,    -- enter lowSupply state below this supply
+  LOW_SUPPLY_EXIT_THRESHOLD   = 45,    -- hysteresis exit threshold
+  INCOME_JITTER_PCT           = 0.12,  -- +/-12% mild per-tick random income variation
+  LOSS_COMP_LOW_SUPPLY_BONUS  = 0.15,  -- extra income recovery boost for losing side in lowSupply
+  SUPPLY_MISSION_BATCH        = 35,    -- supply units per physical supply dispatch
+  SUPPLY_EXPORT_RESERVE       = 20,    -- Export zones keep at least this reserve
+  SUPPLY_MISSION_MIN_RESERVE  = 40,    -- Supply zones keep at least this reserve
+  SUPPLY_MAX_ACTIVE_PER_SIDE  = 6,     -- cap concurrent physical supply missions per side
+  SUPPLY_CONVOY_SPEED_KM_TICK = 25,    -- ~25 km per 5-min tick for timed transit latency
+  SUPPLY_MISSION_MAX_TICKS    = 6,     -- watchdog timeout (30 min) for physical convoy missions
 
   -- Per-side & per-kind Legion / Formation definitions
   DEF = {
@@ -1502,20 +1529,38 @@ function RD.SaveState(reason)
   local path = RD.GetSavePath()
   if not path then return false end
 
+  if RD.ApplyPendingV2Restore then
+    pcall(RD.ApplyPendingV2Restore)
+  end
+
   local ok, err = pcall(function()
     local dir = lfs.writedir() .. RD.CONFIG.SAVE_SUBDIR
     lfs.mkdir(lfs.writedir() .. "Missions")
     lfs.mkdir(dir)
 
+    local serializedSupplyMissions = {}
+    for _, sm in ipairs(RD.SupplyMissions or {}) do
+      if sm.status == "IN_TRANSIT" then
+        table.insert(serializedSupplyMissions, {
+          from     = sm.from,
+          to       = sm.to,
+          side     = sm.side,
+          amount   = sm.amount,
+          etaTicks = math.max(1, sm.etaTicks or 1),
+        })
+      end
+    end
+
     local data = {
-      version     = RD.CONFIG.SAVE_VERSION,
-      economyTime = RD.EconomyTime,
-      exportPool  = {
+      version        = RD.CONFIG.SAVE_VERSION,
+      economyTime    = RD.EconomyTime,
+      exportPool     = {
         blue = RD.ExportPool[coalition.side.BLUE] or 0,
         red  = RD.ExportPool[coalition.side.RED] or 0,
       },
-      zones       = {},
-      missions    = (RD.Missions and RD.Missions.Serialize) and RD.Missions.Serialize() or nil,
+      supplyMissions = serializedSupplyMissions,
+      zones          = {},
+      missions       = (RD.Missions and RD.Missions.Serialize) and RD.Missions.Serialize() or nil,
     }
 
     for _, z in ipairs(RD.ZoneList) do
@@ -1547,6 +1592,27 @@ function RD.SaveState(reason)
         end
       end
 
+      local savedActiveBuild = nil
+      if z.activeBuild then
+        savedActiveBuild = {
+          kind           = z.activeBuild.kind,
+          level          = z.activeBuild.level,
+          cost           = z.activeBuild.cost,
+          owner          = z.activeBuild.owner or z.owner,
+          ticksTotal     = z.activeBuild.ticksTotal,
+          ticksRemaining = z.activeBuild.ticksRemaining,
+        }
+      end
+
+      local savedBuildQueue = {}
+      for _, item in ipairs(z.buildQueue or {}) do
+        table.insert(savedBuildQueue, {
+          kind  = item.kind,
+          level = item.level,
+          cost  = item.cost,
+        })
+      end
+
       data.zones[z.name] = {
         owner             = z.owner,
         supply            = z.supply,
@@ -1558,6 +1624,11 @@ function RD.SaveState(reason)
         upgradeLevel      = z.upgradeLevel or 0,
         cityUpgrades      = builtCityUpgrades,
         stock             = stock,
+        -- WS4 v2 fields
+        modeOverride      = z.modeOverride,
+        lowSupply         = z.lowSupply == true,
+        activeBuild       = savedActiveBuild,
+        buildQueue        = savedBuildQueue,
       }
     end
 
@@ -1578,6 +1649,44 @@ function RD.SaveState(reason)
   return true
 end
 
+local function migrateSaveV1ToV2(decoded)
+  decoded.zones = decoded.zones or {}
+  decoded.supplyMissions = decoded.supplyMissions or {}
+  local lowThresh = RD.CONFIG.LOW_SUPPLY_ENTER_THRESHOLD or 25
+  local maxSup = RD.CONFIG.MAX_SUPPLY or 200
+
+  -- Distribute legacy v1 exportPool gently into owned zones (capped at +40 each)
+  local legacyPool = {
+    [coalition.side.BLUE] = (decoded.exportPool and tonumber(decoded.exportPool.blue)) or 0,
+    [coalition.side.RED]  = (decoded.exportPool and tonumber(decoded.exportPool.red)) or 0,
+  }
+
+  local migratedCount = 0
+  for _, sz in pairs(decoded.zones) do
+    if type(sz) == "table" then
+      migratedCount = migratedCount + 1
+      local sideId = sz.owner
+      if sideId and legacyPool[sideId] and legacyPool[sideId] > 0 then
+        local room = math.max(0, maxSup - (tonumber(sz.supply) or 0))
+        local grant = math.min(40, room, legacyPool[sideId])
+        if grant > 0 then
+          sz.supply = (tonumber(sz.supply) or 0) + grant
+          legacyPool[sideId] = legacyPool[sideId] - grant
+        end
+      end
+      sz.modeOverride = sz.modeOverride or nil
+      sz.lowSupply    = (tonumber(sz.supply) or 0) < lowThresh
+      sz.activeBuild  = sz.activeBuild or nil
+      sz.buildQueue   = sz.buildQueue or {}
+    end
+  end
+
+  decoded.exportPool = { blue = 0, red = 0 }
+  decoded.version = 2
+  env.info(string.format("[RD] ECONOMY event=SAVE_MIGRATE fromVersion=1 toVersion=2 zones=%d", migratedCount))
+  return decoded
+end
+
 function RD.LoadState()
   if not RD.PersistenceEnabled then return nil end
   local path = RD.GetSavePath()
@@ -1588,7 +1697,11 @@ function RD.LoadState()
     local raw = f:read("*a")
     f:close()
     local decoded = JSON.decode(raw)
-    assert(type(decoded) == "table" and decoded.version == RD.CONFIG.SAVE_VERSION, "Version mismatch")
+    assert(type(decoded) == "table" and type(decoded.version) == "number", "Invalid save header")
+    if decoded.version == 1 then
+      decoded = migrateSaveV1ToV2(decoded)
+    end
+    assert(decoded.version == RD.CONFIG.SAVE_VERSION, "Version mismatch: got " .. tostring(decoded.version))
     return decoded
   end)
 
@@ -1600,7 +1713,8 @@ function RD.LoadState()
     end)
     return nil
   end
-  logInfo("Loaded campaign save from %s (economyTime=%s)", path, tostring(result.economyTime))
+  RD._PendingV2Restore = result
+  logInfo("Loaded campaign save v%d from %s (economyTime=%s)", result.version, path, tostring(result.economyTime))
   return result
 end
 
@@ -2050,17 +2164,436 @@ function RD.StartAttack(attacker, target)
 end
 
 -- ============================================================================
--- 9. GLOBAL ECONOMY HEARTBEAT (Single Campaign Timer)
+-- 9. GLOBAL ECONOMY HEARTBEAT & WS4 LOGISTICS / BUILD QUEUE (Single Timer)
 -- ============================================================================
+RD.SupplyMissions = RD.SupplyMissions or {}
+RD._NextSupplyMissionId = RD._NextSupplyMissionId or 0
+
+local function logEconomy(fmt, ...)
+  env.info("[RD] ECONOMY " .. string.format(fmt, ...))
+end
+
+local function getEffectiveZoneMode(z)
+  if z.modeOverride and z.modeOverride ~= "" then
+    z.mode = z.modeOverride
+    return z.modeOverride
+  end
+  return z.mode or "Normal"
+end
+
+local function updateZoneLowSupply(z)
+  local mode = getEffectiveZoneMode(z)
+  local enterThresh = RD.CONFIG.LOW_SUPPLY_ENTER_THRESHOLD or 25
+  local exitThresh  = RD.CONFIG.LOW_SUPPLY_EXIT_THRESHOLD or 45
+  if not z.lowSupply and (z.supply or 0) < enterThresh then
+    z.lowSupply = true
+    logEconomy("zone=%s mode=%s event=LOW_SUPPLY state=ENTER supply=%.1f threshold=%d",
+      z.name, mode, z.supply or 0, enterThresh)
+  elseif z.lowSupply and (z.supply or 0) >= exitThresh then
+    z.lowSupply = false
+    logEconomy("zone=%s mode=%s event=LOW_SUPPLY state=EXIT supply=%.1f threshold=%d",
+      z.name, mode, z.supply or 0, exitThresh)
+  end
+  return z.lowSupply == true
+end
+
+local function computeBuildTicks(cost)
+  local raw = math.ceil((cost or 25) * (RD.CONFIG.BUILD_TICKS_PER_COST or 0.04))
+  local minT = RD.CONFIG.BUILD_MIN_TICKS or 1
+  local maxT = RD.CONFIG.BUILD_MAX_TICKS or 16
+  return math.max(minT, math.min(maxT, raw))
+end
+
+local function buildItemLabel(item)
+  if not item then return "UNKNOWN" end
+  if item.kind == "SAM" then
+    return SAM_LABELS[item.level] or ("SAM_L" .. tostring(item.level))
+  elseif item.kind == "FOB_UPG" then
+    return "FOB_UPG_L" .. tostring(item.level)
+  elseif item.kind == "CITY_UPG" then
+    return "CITY_UPG_S" .. tostring(item.level)
+  end
+  return tostring(item.kind) .. "_" .. tostring(item.level)
+end
+
+function RD.ApplyPendingV2Restore()
+  local saved = RD._PendingV2Restore
+  if not saved then return end
+  RD._PendingV2Restore = nil
+
+  if type(saved.zones) == "table" then
+    for _, z in ipairs(RD.ZoneList) do
+      local sz = saved.zones[z.name]
+      if type(sz) == "table" then
+        z.modeOverride = sz.modeOverride or nil
+        if z.modeOverride then z.mode = z.modeOverride end
+        z.lowSupply    = (sz.lowSupply == true)
+        z.activeBuild  = (type(sz.activeBuild) == "table") and {
+          kind           = sz.activeBuild.kind,
+          level          = sz.activeBuild.level,
+          cost           = sz.activeBuild.cost,
+          owner          = sz.activeBuild.owner or z.owner,
+          ticksTotal     = sz.activeBuild.ticksTotal or 1,
+          ticksRemaining = sz.activeBuild.ticksRemaining or 1,
+        } or nil
+        z.buildQueue   = {}
+        if type(sz.buildQueue) == "table" then
+          for _, qi in ipairs(sz.buildQueue) do
+            if type(qi) == "table" and qi.kind then
+              table.insert(z.buildQueue, { kind = qi.kind, level = qi.level, cost = qi.cost })
+            end
+          end
+        end
+      end
+    end
+  end
+
+  if type(saved.supplyMissions) == "table" then
+    for _, sm in ipairs(saved.supplyMissions) do
+      if type(sm) == "table" and sm.from and sm.to and (sm.amount or 0) > 0 then
+        RD._NextSupplyMissionId = (RD._NextSupplyMissionId or 0) + 1
+        table.insert(RD.SupplyMissions, {
+          id           = RD._NextSupplyMissionId,
+          from         = sm.from,
+          to           = sm.to,
+          side         = sm.side,
+          amount       = sm.amount,
+          transport    = "TIMED",
+          etaTicks     = math.max(1, sm.etaTicks or 1),
+          elapsedTicks = 0,
+          status       = "IN_TRANSIT",
+          auftrag      = nil,
+        })
+      end
+    end
+  end
+end
+
+-- Public helper so AI sorties (RD_Missions or campaign) deduct supply cleanly
+function RD.ChargeSortieCost(sideId, zoneName, cost, reason)
+  local charge = tonumber(cost) or RD.CONFIG.DEFAULT_SORTIE_COST or 8
+  if charge <= 0 then return 0, 0, false end
+
+  local z = zoneName and RD.Zones[zoneName] or nil
+  if not z or z.owner ~= sideId then
+    -- Fallback: pick highest-supply friendly AIRBASE (or any friendly zone)
+    local bestAb, bestAny = nil, nil
+    for _, cand in ipairs(RD.ZoneList) do
+      if cand.owner == sideId then
+        if cand.kind == "AIRBASE" and (not bestAb or (cand.supply or 0) > (bestAb.supply or 0)) then
+          bestAb = cand
+        end
+        if not bestAny or (cand.supply or 0) > (bestAny.supply or 0) then
+          bestAny = cand
+        end
+      end
+    end
+    z = bestAb or bestAny
+  end
+  if not z then return 0, 0, true end
+
+  local actual = math.min(z.supply or 0, charge)
+  z.supply = math.max(0, (z.supply or 0) - actual)
+  local isLow = updateZoneLowSupply(z)
+  logEconomy("zone=%s mode=%s event=SINK kind=SORTIE cost=%.1f supply=%.1f reason=%s",
+    z.name, getEffectiveZoneMode(z), actual, z.supply, tostring(reason or "ai_sortie"))
+  return actual, z.supply, isLow
+end
+
+local function computeZoneUpkeep(z)
+  local upkeep = 0
+  local samLvl = z.samLevel or 0
+  if samLvl > 0 then
+    upkeep = upkeep + ((RD.CONFIG.UPKEEP_SAM_PER_LEVEL and RD.CONFIG.UPKEEP_SAM_PER_LEVEL[samLvl]) or samLvl)
+  end
+  if z.kind == "FOB" and (z.upgradeLevel or 0) > 0 then
+    upkeep = upkeep + (z.upgradeLevel * (RD.CONFIG.UPKEEP_FOB_UPG_PER_LVL or 0.8))
+  end
+  if z.kind == "CITY" and z.cityUpgrades then
+    local built = 0
+    for _ in pairs(z.cityUpgrades) do built = built + 1 end
+    upkeep = upkeep + (built * (RD.CONFIG.UPKEEP_CITY_UPG_PER_SLOT or 1.2))
+  end
+  if z.kind == "AIRBASE" then
+    upkeep = upkeep + (RD.CONFIG.UPKEEP_AIRBASE_BASE or 2.0)
+  end
+  return upkeep
+end
+
+local function processAirframeReplacement(z)
+  if z.kind ~= "AIRBASE" or not z.legion or not z.legion.cohorts then return 0 end
+  if z.lowSupply then return 0 end
+  local cost = RD.CONFIG.AIRFRAME_REPLACE_COST or 15
+  if (z.supply or 0) < cost then return 0 end
+
+  local sideCfg = RD.CONFIG.DEF and RD.CONFIG.DEF[z.owner]
+  local abDef = sideCfg and sideCfg.AIRBASE
+  if not abDef or not abDef.squadrons then return 0 end
+
+  local targetByTpl = {}
+  for _, sqDef in ipairs(abDef.squadrons) do
+    targetByTpl[sqDef.template] = sqDef.count or 4
+  end
+
+  for _, cohort in ipairs(z.legion.cohorts) do
+    local tpl = cohort.templatename
+    local desired = tpl and targetByTpl[tpl] or nil
+    if desired and (cohort.Ngroups or 0) < desired then
+      if z.legion.AddAssetToSquadron then
+        local ok = pcall(function() z.legion:AddAssetToSquadron(cohort, 1) end)
+        if ok then
+          z.supply = math.max(0, z.supply - cost)
+          logEconomy("zone=%s mode=%s event=SINK kind=AIRFRAME_REPLACE cost=%d supply=%.1f reason=%s",
+            z.name, getEffectiveZoneMode(z), cost, z.supply, tostring(tpl))
+          return cost -- max 1 airframe replaced per airbase per tick
+        end
+      end
+    end
+  end
+  return 0
+end
+
+local function countSideSAMs(sideId)
+  local counts = { [1] = 0, [2] = 0, [3] = 0 }
+  for _, z in ipairs(RD.ZoneList) do
+    if z.owner == sideId then
+      if (z.samLevel or 0) > 0 then
+        counts[z.samLevel] = (counts[z.samLevel] or 0) + 1
+      end
+      if z.activeBuild and z.activeBuild.kind == "SAM" and z.activeBuild.level then
+        counts[z.activeBuild.level] = (counts[z.activeBuild.level] or 0) + 1
+      end
+    end
+  end
+  return counts
+end
+
+local function cleanupSupplyAuftrag(auftrag)
+  if not auftrag then return end
+  pcall(function()
+    if auftrag.GetOpsGroups then
+      for _, og in ipairs(auftrag:GetOpsGroups() or {}) do
+        if og.GetGroup and og:GetGroup() then
+          local grp = og:GetGroup()
+          if grp and grp:IsAlive() then grp:Destroy() end
+        end
+      end
+    end
+    if auftrag.Cancel then auftrag:Cancel() end
+  end)
+end
+
+local function completeSupplyMission(sm, delivered, reason)
+  if sm.status ~= "IN_TRANSIT" then return end
+  local dest = RD.Zones[sm.to]
+  cleanupSupplyAuftrag(sm.auftrag)
+  sm.auftrag = nil
+
+  if delivered and dest and dest.owner == sm.side then
+    sm.status = "DELIVERED"
+    dest.supply = math.min(RD.CONFIG.MAX_SUPPLY, (dest.supply or 0) + sm.amount)
+    updateZoneLowSupply(dest)
+    logEconomy("zone=%s mode=%s event=SUPPLY_MISSION action=DELIVERED from=%s amount=%.0f supply=%.0f",
+      dest.name, getEffectiveZoneMode(dest), tostring(sm.from), sm.amount, dest.supply)
+  else
+    sm.status = "LOST"
+    logEconomy("zone=%s mode=%s event=SUPPLY_MISSION action=LOST from=%s amount=%.0f reason=%s",
+      tostring(sm.to), dest and getEffectiveZoneMode(dest) or "UNKNOWN",
+      tostring(sm.from), sm.amount, tostring(reason or "interdicted"))
+  end
+end
+
+local function advanceSupplyMissions()
+  local stillActive = {}
+  local activePerSide = { [coalition.side.BLUE] = 0, [coalition.side.RED] = 0 }
+
+  for _, sm in ipairs(RD.SupplyMissions) do
+    if sm.status == "IN_TRANSIT" then
+      local dest = RD.Zones[sm.to]
+      if not dest or dest.owner ~= sm.side then
+        completeSupplyMission(sm, false, "dest_captured")
+      elseif sm.transport == "TIMED" then
+        sm.etaTicks = (sm.etaTicks or 1) - 1
+        if sm.etaTicks <= 0 then
+          completeSupplyMission(sm, true, "timed_arrival")
+        end
+      elseif sm.transport == "CONVOY" then
+        sm.elapsedTicks = (sm.elapsedTicks or 0) + 1
+        local maxT = RD.CONFIG.SUPPLY_MISSION_MAX_TICKS or 6
+        if sm.elapsedTicks >= maxT then
+          -- Watchdog: if convoy is still alive close to destination, deliver; else lost
+          local nearDest = false
+          if sm.auftrag and sm.auftrag.GetOpsGroups then
+            pcall(function()
+              for _, og in ipairs(sm.auftrag:GetOpsGroups() or {}) do
+                local grp = og.GetGroup and og:GetGroup()
+                if grp and grp:IsAlive() then
+                  local c = grp:GetCoordinate()
+                  if c and dest.coord and c:Get2DDistance(dest.coord) <= 5000 then
+                    nearDest = true
+                  end
+                end
+              end
+            end)
+          end
+          completeSupplyMission(sm, nearDest, nearDest and "watchdog_near_dest" or "convoy_timeout")
+        end
+      end
+    end
+
+    if sm.status == "IN_TRANSIT" then
+      table.insert(stillActive, sm)
+      activePerSide[sm.side] = (activePerSide[sm.side] or 0) + 1
+    end
+  end
+
+  RD.SupplyMissions = stillActive
+  return activePerSide
+end
+
+local function dispatchPhysicalSupply(srcZone, destZone, amount)
+  local distKm = (srcZone.coord and destZone.coord) and (srcZone.coord:Get2DDistance(destZone.coord) / 1000) or 25
+  local speedKm = RD.CONFIG.SUPPLY_CONVOY_SPEED_KM_TICK or 25
+  local etaTicks = math.max(1, math.min(4, math.ceil(distKm / speedKm)))
+
+  srcZone.supply = math.max(0, (srcZone.supply or 0) - amount)
+  RD._NextSupplyMissionId = (RD._NextSupplyMissionId or 0) + 1
+
+  local sm = {
+    id           = RD._NextSupplyMissionId,
+    from         = srcZone.name,
+    to           = destZone.name,
+    side         = srcZone.owner,
+    amount       = amount,
+    transport    = "TIMED",
+    etaTicks     = etaTicks,
+    elapsedTicks = 0,
+    status       = "IN_TRANSIT",
+    auftrag      = nil,
+  }
+
+  -- Use physical BRIGADE convoy if source zone has a brigade with an active platoon
+  local brigade = srcZone.brigade
+  if brigade and brigade.cohorts and brigade.cohorts[1] and brigade.AddMission then
+    local okDispatch = pcall(function()
+      if brigade.AddAssetToPlatoon then
+        brigade:AddAssetToPlatoon(brigade.cohorts[1], 1)
+      end
+      local mission = AUFTRAG:NewONGUARD(destZone.warehouseCoord or destZone.coord)
+      function mission:OnAfterExecuting()
+        completeSupplyMission(sm, true, "convoy_arrived")
+      end
+      function mission:OnAfterFailed()
+        completeSupplyMission(sm, false, "convoy_destroyed")
+      end
+      function mission:OnAfterCancel()
+        completeSupplyMission(sm, false, "convoy_cancelled")
+      end
+      brigade:AddMission(mission)
+      sm.auftrag = mission
+      sm.transport = "CONVOY"
+    end)
+    if not okDispatch then
+      sm.transport = "TIMED"
+      sm.auftrag = nil
+    end
+  end
+
+  table.insert(RD.SupplyMissions, sm)
+  logEconomy("zone=%s mode=%s event=SUPPLY_MISSION action=DISPATCH target=%s amount=%.0f transport=%s etaTicks=%d",
+    srcZone.name, getEffectiveZoneMode(srcZone), destZone.name, amount, sm.transport, etaTicks)
+  return sm
+end
+
+local function selectNextBuildItem(z, mode, reserve, sideSamCounts)
+  -- Tech-tree priority: 1) SAM up to mode & role & side cap, 2) FOB upgrade, 3) City upgrade
+  local roleSamMax = RD.CONFIG.SAM_MAX_LEVEL[z.kind] or 0
+  local modeSamMax = (RD.CONFIG.SAM_MODE_MAX_LEVEL and RD.CONFIG.SAM_MODE_MAX_LEVEL[mode]) or 0
+  local maxSam = math.min(roleSamMax, modeSamMax)
+  local nextSam = (z.samLevel or 0) + 1
+
+  if nextSam <= maxSam and RD.Templates.sam[z.owner] and RD.Templates.sam[z.owner][nextSam] then
+    local sideCap = (RD.CONFIG.SAM_SIDE_CAP and RD.CONFIG.SAM_SIDE_CAP[nextSam]) or 99
+    if (sideSamCounts[nextSam] or 0) < sideCap then
+      local samMult = (RD.SideBonuses[z.owner] and RD.SideBonuses[z.owner].samCostMult) or 1
+      local samCost = math.floor((RD.CONFIG.SAM_COSTS[nextSam] or 999) * samMult)
+      if ((z.supply or 0) - samCost) >= reserve then
+        return { kind = "SAM", level = nextSam, cost = samCost }
+      end
+    end
+  end
+
+  if z.kind == "FOB" then
+    local modeFobMax = (RD.CONFIG.FOB_MODE_MAX_UPGRADE and RD.CONFIG.FOB_MODE_MAX_UPGRADE[mode]) or 0
+    local maxFob = math.min(RD.CONFIG.FOB_MAX_UPGRADE or 3, modeFobMax)
+    local nextUpg = (z.upgradeLevel or 0) + 1
+    local upgCost = RD.CONFIG.FOB_UPGRADE_COST or 50
+    if nextUpg <= maxFob and RD.Templates.fobUpgrades[nextUpg] and ((z.supply or 0) - upgCost) >= reserve then
+      return { kind = "FOB_UPG", level = nextUpg, cost = upgCost }
+    end
+  end
+
+  if z.kind == "CITY" and (RD.CityUpgradeCooldown[z.owner] or 0) == 0 then
+    local cupgCost = RD.CONFIG.WS4_CITY_UPGRADE_COST or 160
+    if ((z.supply or 0) - cupgCost) >= reserve then
+      local builtCount = 0
+      for _ in pairs(z.cityUpgrades or {}) do builtCount = builtCount + 1 end
+      if builtCount < (RD.CONFIG.CITY_MAX_UPGRADES or 2) then
+        for _, slot in ipairs(RD.GetCityAllowedSlots(z.name)) do
+          if not (z.cityUpgrades and z.cityUpgrades[slot]) and RD.Templates.cityUpgrades[slot] then
+            return { kind = "CITY_UPG", level = slot, cost = cupgCost }
+          end
+        end
+      end
+    end
+  end
+
+  return nil
+end
+
+local function executeBuildCompletion(z, b)
+  local mode = getEffectiveZoneMode(z)
+  local ok = false
+  if b.kind == "SAM" then
+    ok = RD.DeployZoneSAM(z, b.level)
+  elseif b.kind == "FOB_UPG" then
+    ok = RD.DeployFOBUpgrade(z, b.level)
+    if ok then RD.RecomputeSideBonuses() end
+  elseif b.kind == "CITY_UPG" then
+    ok = RD.DeployCityUpgrade(z, b.level)
+    if ok then RD.RecomputeSideBonuses() end
+  end
+
+  if ok then
+    logEconomy("zone=%s mode=%s event=BUILD_QUEUE action=COMPLETE item=%s",
+      z.name, mode, buildItemLabel(b))
+  else
+    local refund = math.floor((b.cost or 0) * 0.5)
+    z.supply = math.min(RD.CONFIG.MAX_SUPPLY, (z.supply or 0) + refund)
+    logEconomy("zone=%s mode=%s event=BUILD_QUEUE action=CANCEL item=%s refund=%d reason=deploy_failed",
+      z.name, mode, buildItemLabel(b), refund)
+  end
+end
+
 function RD.EconomyTick()
+  RD.ApplyPendingV2Restore()
   RD.EconomyTime = RD.EconomyTime + RD.CONFIG.HEARTBEAT_SEC
   RD.HeartbeatTicks = RD.HeartbeatTicks + 1
   RD.RecomputeSideBonuses()
 
-  -- 1. Income, Export Pool overflow, SAM liveness & state progression
+  -- 0. Advance active physical supply missions first so arrivals count this tick
+  local activeSupplyPerSide = advanceSupplyMissions()
+
+  -- 1. Income (with mild jitter + loss compensation), upkeep/repair/airframe sinks, SAM liveness & state progression
   local attacksStarted = { [coalition.side.BLUE] = 0, [coalition.side.RED] = 0 }
+  local sideTotals = {
+    [coalition.side.BLUE] = { supply = 0, income = 0, upkeep = 0, lowCount = 0 },
+    [coalition.side.RED]  = { supply = 0, income = 0, upkeep = 0, lowCount = 0 },
+  }
 
   for _, z in ipairs(RD.ZoneList) do
+    local mode = getEffectiveZoneMode(z)
+
     -- Check if deployed SAM was destroyed (SEAD)
     if (z.samLevel or 0) > 0 and z.samGroup and not z.samGroup:IsAlive() then
       logInfo("SAM (%s) destroyed at %s; level reset to 0.", SAM_LABELS[z.samLevel] or "?", z.name)
@@ -2069,6 +2602,7 @@ function RD.EconomyTick()
     end
 
     if z.owner == coalition.side.BLUE or z.owner == coalition.side.RED then
+      -- 1a. Income with mild random variation and loss compensation
       local inc = RD.CONFIG.BASE_INCOME_PER_TICK
       if z.kind == "CITY" then
         inc = inc * RD.CONFIG.CITY_INCOME_MULTIPLIER
@@ -2079,18 +2613,40 @@ function RD.EconomyTick()
         inc = inc + 2
       end
       local incMult = (RD.SideBonuses[z.owner] and RD.SideBonuses[z.owner].incomeMult) or 1.0
-      inc = inc * incMult
-      local poolCap = RD.CONFIG.EXPORT_POOL_MAX + ((RD.SideBonuses[z.owner] and RD.SideBonuses[z.owner].poolCapBonus) or 0)
-      local raw = z.supply + inc
-      if raw > RD.CONFIG.MAX_SUPPLY then
-        local excess = raw - RD.CONFIG.MAX_SUPPLY
-        z.supply = RD.CONFIG.MAX_SUPPLY
-        RD.ExportPool[z.owner] = math.min(poolCap, (RD.ExportPool[z.owner] or 0) + excess)
-      else
-        z.supply = raw
+      if RD.CONFIG.LOSS_COMP_ENABLED and incMult > 1.0 and z.lowSupply then
+        incMult = incMult + (RD.CONFIG.LOSS_COMP_LOW_SUPPLY_BONUS or 0.15)
       end
+      local jitterPct = RD.CONFIG.INCOME_JITTER_PCT or 0.12
+      local jitter = 1.0 + ((math.random() * 2.0 - 1.0) * jitterPct)
+      inc = inc * incMult * jitter
+
+      -- Local supply caps at MAX_SUPPLY (no instant global ExportPool teleport)
+      z.supply = math.min(RD.CONFIG.MAX_SUPPLY, (z.supply or 0) + inc)
+
+      -- 1b. Recurring upkeep sink
+      local upkeep = computeZoneUpkeep(z)
+      if upkeep > 0 then
+        local paid = math.min(z.supply, upkeep)
+        z.supply = math.max(0, z.supply - paid)
+        sideTotals[z.owner].upkeep = sideTotals[z.owner].upkeep + paid
+      end
+
+      -- 1c. Airframe replacement sink for AIRBASE squadrons
+      local airCost = processAirframeReplacement(z)
+      if airCost > 0 then
+        sideTotals[z.owner].upkeep = sideTotals[z.owner].upkeep + airCost
+      end
+
+      -- 1d. Update low-supply state (with hysteresis)
+      if updateZoneLowSupply(z) then
+        sideTotals[z.owner].lowCount = sideTotals[z.owner].lowCount + 1
+      end
+
+      sideTotals[z.owner].income = sideTotals[z.owner].income + inc
+      sideTotals[z.owner].supply = sideTotals[z.owner].supply + z.supply
     end
 
+    -- 1e. Zone state machine progression
     if z.state == "COOLDOWN" then
       z.cooldownRemaining = math.max(0, z.cooldownRemaining - 1)
       if z.cooldownRemaining == 0 then
@@ -2098,20 +2654,30 @@ function RD.EconomyTick()
         RD.SaveState("cooldown_done_" .. z.name)
       end
     elseif z.state == "RESUPPLY" then
+      -- Legacy v1 RESUPPLY state drain if any remained
       z.resupplyTicks = math.max(0, (z.resupplyTicks or 0) - 1)
       if z.resupplyTicks == 0 then
         z.supply = math.min(RD.CONFIG.MAX_SUPPLY, z.supply + (z.resupplyAmount or 0))
-        logInfo("Pool resupply arrived at %s (+%d -> sup=%d)", z.name, math.floor(z.resupplyAmount or 0), math.floor(z.supply))
         z.resupplyAmount = 0
         z.state = "IDLE"
       end
     elseif z.state == "REPAIRING" then
-      z.repairProgress = z.repairProgress + 1
-      local repairNeeded = math.max(1, RD.CONFIG.REPAIR_TICKS - ((z.upgradeStatics and z.upgradeStatics[2]) and 1 or 0))
-      if z.repairProgress >= repairNeeded then
-        z.repairProgress = 0
-        z.state = "IDLE"
-        RD.SaveState("repair_done_" .. z.name)
+      local repCost = RD.CONFIG.REPAIR_SUPPLY_PER_TICK or 5.0
+      local canFullRepair = (z.supply or 0) >= repCost
+      local paid = math.min(z.supply or 0, repCost)
+      z.supply = math.max(0, (z.supply or 0) - paid)
+      if paid > 0 then
+        logEconomy("zone=%s mode=%s event=SINK kind=REPAIR cost=%.1f supply=%.1f reason=zone_repair",
+          z.name, mode, paid, z.supply)
+      end
+      if canFullRepair or (RD.HeartbeatTicks % 2 == 0) then
+        z.repairProgress = z.repairProgress + 1
+        local repairNeeded = math.max(1, RD.CONFIG.REPAIR_TICKS - ((z.upgradeStatics and z.upgradeStatics[2]) and 1 or 0))
+        if z.repairProgress >= repairNeeded then
+          z.repairProgress = 0
+          z.state = "IDLE"
+          RD.SaveState("repair_done_" .. z.name)
+        end
       end
     elseif z.state == "ASSAULT" and z.lightMission then
       z.lightTicks = (z.lightTicks or 0) + 1
@@ -2157,7 +2723,7 @@ function RD.EconomyTick()
     end
   end
 
-  -- 2. Attack Priority (frontline FOBs attack first, drawing from Export Pool with wait if short)
+  -- 2. Attack Priority (frontline FOBs attack using local supply only; lowSupply throttles attacks)
   local frontlineAttackers = {}
   for _, sideId in ipairs({ coalition.side.BLUE, coalition.side.RED }) do
     local candidates = {}
@@ -2189,94 +2755,150 @@ function RD.EconomyTick()
     table.sort(candidates, function(a, b) return a.dist < b.dist end)
 
     local maxAtt = RD.CONFIG.MAX_ATTACKS_PER_SIDE + ((RD.SideBonuses[sideId] and RD.SideBonuses[sideId].extraAttacks) or 0)
-    local poolCap = RD.CONFIG.EXPORT_POOL_MAX + ((RD.SideBonuses[sideId] and RD.SideBonuses[sideId].poolCapBonus) or 0)
     for _, c in ipairs(candidates) do
       if (attacksStarted[sideId] or 0) >= maxAtt then break end
-      if c.attacker.state == "IDLE" and c.target.state == "IDLE" then
-        if c.attacker.supply >= c.cost then
+      if c.attacker.state == "IDLE" and c.target.state == "IDLE" and not c.attacker.lowSupply then
+        if (c.attacker.supply or 0) >= c.cost then
           RD.StartAttack(c.attacker, c.target)
-          attacksStarted[sideId] = (attacksStarted[sideId] or 0) + 1
-        elseif (c.attacker.supply + (RD.ExportPool[sideId] or 0)) >= c.cost then
-          local need = c.cost - c.attacker.supply
-          RD.ExportPool[sideId] = math.max(0, (RD.ExportPool[sideId] or 0) - need)
-          c.attacker.state = "RESUPPLY"
-          c.attacker.resupplyAmount = need
-          c.attacker.resupplyTicks  = RD.CONFIG.EXPORT_WAIT_TICKS or 1
-          logInfo("Export Pool draw: %s (%s) requested +%.0f (pool=%.0f/%d, wait=%d ticks)",
-            c.attacker.name, sideName(sideId), need, RD.ExportPool[sideId], poolCap, c.attacker.resupplyTicks)
           attacksStarted[sideId] = (attacksStarted[sideId] or 0) + 1
         end
       end
     end
   end
 
-  -- 3. SAM, FOB Upgrade & slow City Upgrade purchasing (frontline FOBs keep attack reserve)
+  -- 3. Mode-aware Defense Selling, Single-Item Build Queue & Tech Progression
   RD.CityUpgradeCooldown = RD.CityUpgradeCooldown or { [coalition.side.BLUE] = 0, [coalition.side.RED] = 0 }
   for _, sideId in ipairs({ coalition.side.BLUE, coalition.side.RED }) do
     if (RD.CityUpgradeCooldown[sideId] or 0) > 0 then
       RD.CityUpgradeCooldown[sideId] = RD.CityUpgradeCooldown[sideId] - 1
     end
   end
+
+  local sideSamCounts = {
+    [coalition.side.BLUE] = countSideSAMs(coalition.side.BLUE),
+    [coalition.side.RED]  = countSideSAMs(coalition.side.RED),
+  }
+
+  for _, z in ipairs(RD.ZoneList) do
+    if z.owner == coalition.side.BLUE or z.owner == coalition.side.RED then
+      local mode = getEffectiveZoneMode(z)
+
+      -- 3a. Export mode sells excess SAM defenses (rear zones push supply forward instead of hoarding SAMs)
+      if mode == "Export" and (z.samLevel or 0) > ((RD.CONFIG.SAM_MODE_MAX_LEVEL and RD.CONFIG.SAM_MODE_MAX_LEVEL.Export) or 0) then
+        local oldLvl = z.samLevel
+        if z.samGroup then
+          pcall(function() if z.samGroup:IsAlive() then z.samGroup:Destroy() end end)
+          z.samGroup = nil
+        end
+        z.samLevel = 0
+        sideSamCounts[z.owner][oldLvl] = math.max(0, (sideSamCounts[z.owner][oldLvl] or 1) - 1)
+        local refund = math.floor((RD.CONFIG.SAM_COSTS[oldLvl] or 25) * (RD.CONFIG.SELL_DEFENSE_REFUND_RATIO or 0.50))
+        z.supply = math.min(RD.CONFIG.MAX_SUPPLY, (z.supply or 0) + refund)
+        logEconomy("zone=%s mode=%s event=BUILD_QUEUE action=SELL item=%s refund=%d",
+          z.name, mode, SAM_LABELS[oldLvl] or ("SAM_L" .. oldLvl), refund)
+      end
+
+      -- 3b. Advance active build queue item (one build at a time per zone)
+      if z.activeBuild then
+        if z.activeBuild.owner and z.activeBuild.owner ~= z.owner then
+          logEconomy("zone=%s mode=%s event=BUILD_QUEUE action=CANCEL item=%s refund=0 reason=owner_changed",
+            z.name, mode, buildItemLabel(z.activeBuild))
+          z.activeBuild = nil
+        elseif not z.lowSupply then
+          z.activeBuild.ticksRemaining = (z.activeBuild.ticksRemaining or 1) - 1
+          if z.activeBuild.ticksRemaining <= 0 then
+            local finished = z.activeBuild
+            z.activeBuild = nil
+            executeBuildCompletion(z, finished)
+          end
+        end
+      elseif z.state == "IDLE" and not z.lowSupply then
+        -- 3c. Pop queued item or select next tech-tree build respecting z.mode and side SAM caps
+        local disc = (RD.SideBonuses[z.owner] and RD.SideBonuses[z.owner].attackDiscount) or 0
+        local reserve = frontlineAttackers[z.name] and math.max(50, RD.CONFIG.ATTACK_SUPPLY_COST - disc) or 0
+        local nextItem = nil
+
+        if z.buildQueue and #z.buildQueue > 0 then
+          local q = z.buildQueue[1]
+          if ((z.supply or 0) - (q.cost or 0)) >= reserve then
+            nextItem = table.remove(z.buildQueue, 1)
+          end
+        else
+          nextItem = selectNextBuildItem(z, mode, reserve, sideSamCounts[z.owner])
+        end
+
+        if nextItem then
+          local ticksTotal = computeBuildTicks(nextItem.cost)
+          z.supply = math.max(0, (z.supply or 0) - nextItem.cost)
+          z.activeBuild = {
+            kind           = nextItem.kind,
+            level          = nextItem.level,
+            cost           = nextItem.cost,
+            owner          = z.owner,
+            ticksTotal     = ticksTotal,
+            ticksRemaining = ticksTotal,
+          }
+          if nextItem.kind == "SAM" then
+            sideSamCounts[z.owner][nextItem.level] = (sideSamCounts[z.owner][nextItem.level] or 0) + 1
+          elseif nextItem.kind == "CITY_UPG" then
+            RD.CityUpgradeCooldown[z.owner] = RD.CONFIG.CITY_UPGRADE_COOLDOWN_TICKS or 3
+          end
+          logEconomy("zone=%s mode=%s event=BUILD_QUEUE action=START item=%s cost=%d ticks=%d",
+            z.name, mode, buildItemLabel(nextItem), nextItem.cost, ticksTotal)
+        end
+      end
+    end
+  end
+
+  -- 4. Physical Supply Missions (Export & Supply zones push surplus forward hop-by-hop)
+  local maxActiveSupply = RD.CONFIG.SUPPLY_MAX_ACTIVE_PER_SIDE or 6
+  local batch = RD.CONFIG.SUPPLY_MISSION_BATCH or 35
   for _, z in ipairs(RD.ZoneList) do
     if (z.owner == coalition.side.BLUE or z.owner == coalition.side.RED) and z.state == "IDLE" then
-      local disc = (RD.SideBonuses[z.owner] and RD.SideBonuses[z.owner].attackDiscount) or 0
-      local reserve = frontlineAttackers[z.name] and math.max(50, RD.CONFIG.ATTACK_SUPPLY_COST - disc) or 0
-      local spent = false
-
-      -- 3a. Buy/upgrade SAM up to zone tier cap (CITY=SSAM, FARP/FOB=MSAM, AIRBASE=LSAM)
-      local maxSam = RD.CONFIG.SAM_MAX_LEVEL[z.kind] or 0
-      local nextSam = (z.samLevel or 0) + 1
-      if nextSam <= maxSam and RD.Templates.sam[z.owner] and RD.Templates.sam[z.owner][nextSam] then
-        local samMult = (RD.SideBonuses[z.owner] and RD.SideBonuses[z.owner].samCostMult) or 1
-        local samCost = math.floor((RD.CONFIG.SAM_COSTS[nextSam] or 999) * samMult)
-        if (z.supply - samCost) >= reserve then
-          if RD.DeployZoneSAM(z, nextSam) then
-            z.supply = z.supply - samCost
-            spent = true
-          end
-        end
-      end
-
-      -- 3b. Buy next FOB upgrade (1=tank, 2=tower, 3=helipad, cost=50 each)
-      if not spent and z.kind == "FOB" then
-        local nextUpg = (z.upgradeLevel or 0) + 1
-        local upgCost = RD.CONFIG.FOB_UPGRADE_COST or 50
-        if nextUpg <= (RD.CONFIG.FOB_MAX_UPGRADE or 3)
-           and RD.Templates.fobUpgrades[nextUpg]
-           and (z.supply - upgCost) >= reserve then
-          if RD.DeployFOBUpgrade(z, nextUpg) then
-            z.supply = z.supply - upgCost
-            spent = true
-          end
-        end
-      end
-
-      -- 3c. Buy City Upgrades slowly (max 2 per city, cost=400 via local+ExportPool, 15 min cooldown per side)
-      local cupgCost = RD.CONFIG.CITY_UPGRADE_COST or 400
-      if not spent and z.kind == "CITY"
-         and (RD.CityUpgradeCooldown[z.owner] or 0) == 0
-         and (z.supply + (RD.ExportPool[z.owner] or 0)) >= cupgCost then
-        local builtCount = 0
-        for _ in pairs(z.cityUpgrades or {}) do builtCount = builtCount + 1 end
-        if builtCount < (RD.CONFIG.CITY_MAX_UPGRADES or 2) then
-          for _, slot in ipairs(RD.GetCityAllowedSlots(z.name)) do
-            if not (z.cityUpgrades and z.cityUpgrades[slot]) and RD.Templates.cityUpgrades[slot] then
-              if RD.DeployCityUpgrade(z, slot) then
-                local fromLocal = math.min(z.supply, cupgCost)
-                local fromPool  = cupgCost - fromLocal
-                z.supply = z.supply - fromLocal
-                RD.ExportPool[z.owner] = math.max(0, (RD.ExportPool[z.owner] or 0) - fromPool)
-                RD.CityUpgradeCooldown[z.owner] = RD.CONFIG.CITY_UPGRADE_COOLDOWN_TICKS or 3
-                break
+      local mode = getEffectiveZoneMode(z)
+      if (mode == "Export" or mode == "Supply") and (activeSupplyPerSide[z.owner] or 0) < maxActiveSupply then
+        local reserve = (mode == "Export")
+          and (RD.CONFIG.SUPPLY_EXPORT_RESERVE or 20)
+          or  (RD.CONFIG.SUPPLY_MISSION_MIN_RESERVE or 40)
+        if (z.supply or 0) >= (reserve + batch) then
+          local bestTarget = nil
+          local bestScore = -math.huge
+          for _, nName in ipairs(z.neighbors) do
+            local nb = RD.Zones[nName]
+            if nb and nb.owner == z.owner and (nb.supply or 0) <= (RD.CONFIG.MAX_SUPPLY - 15) then
+              -- Push strictly closer to the front (lower hop), or into a starving neighbor
+              if (nb.hop or 99) < (z.hop or 99) or nb.lowSupply then
+                local score = (nb.lowSupply and 1000 or 0)
+                            + ((z.hop - (nb.hop or 0)) * 100)
+                            + (RD.CONFIG.MAX_SUPPLY - (nb.supply or 0))
+                if score > bestScore then
+                  bestScore = score
+                  bestTarget = nb
+                end
               end
             end
+          end
+
+          if bestTarget then
+            dispatchPhysicalSupply(z, bestTarget, batch)
+            activeSupplyPerSide[z.owner] = (activeSupplyPerSide[z.owner] or 0) + 1
           end
         end
       end
     end
   end
 
-  -- 4. Notify Missions layer, refresh F10 map labels & piggybacked periodic save
+  -- 5. Structured heartbeat telemetry, Missions notify, map labels & piggybacked periodic save
+  logEconomy("event=TICK tick=%d blueSupply=%.0f redSupply=%.0f blueUpkeep=%.1f redUpkeep=%.1f blueLow=%d redLow=%d supplyMissions=%d",
+    RD.HeartbeatTicks,
+    sideTotals[coalition.side.BLUE].supply,
+    sideTotals[coalition.side.RED].supply,
+    sideTotals[coalition.side.BLUE].upkeep,
+    sideTotals[coalition.side.RED].upkeep,
+    sideTotals[coalition.side.BLUE].lowCount,
+    sideTotals[coalition.side.RED].lowCount,
+    #RD.SupplyMissions)
+
   RD.OnCampaignEvent("ECONOMY_TICK")
   RD.UpdateMapLabels()
   if (RD.HeartbeatTicks % RD.CONFIG.SAVE_EVERY_N_TICKS) == 0 then
