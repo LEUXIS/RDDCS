@@ -2226,9 +2226,6 @@ local function dispatchPhysicalSupply(srcZone, destZone, amount)
       function mission:OnAfterExecuting()
         completeSupplyMission(sm, true, "convoy_arrived")
       end
-      function mission:OnAfterDone()
-        completeSupplyMission(sm, true, "convoy_done")
-      end
       function mission:OnAfterFailed()
         completeSupplyMission(sm, false, "convoy_destroyed")
       end
