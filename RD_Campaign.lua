@@ -123,6 +123,24 @@ RD.CONFIG = {
   SABOTAGE_FOB_UPG_PENALTY    = 20,
   SABOTAGE_CITY_UPG_PENALTY   = 25,
 
+  -- Airbase Congestion & Launch Control (WS3)
+  WAREHOUSE_MAX_DIST_M            = 1200,  -- max road-snap distance from airbase center (prevents cross-base binding)
+  AIRBASE_TAKEOFF_TYPE            = "Hot", -- "Hot" (engines on, reduces apron dwell) or "Air"
+  AIRBASE_HELO_TAKEOFF_TYPE       = "Hot", -- "Hot" or "Air" for helicopter squadrons
+  AIRBASE_DESPAWN_AFTER_LANDING   = true,  -- despawn aircraft after landing to avoid taxi-back gridlock
+  AIRBASE_DESPAWN_AFTER_HOLDING   = true,  -- despawn aircraft if holding/stuck on return
+  AIRBASE_SAFE_PARKING            = true,  -- respect client & reserved parking spots
+  AIRBASE_STATUS_UPDATE_SEC       = 30,    -- default airwing status update cadence
+  AIRBASE_MAX_CONCURRENT_MISSIONS = 3,     -- max concurrent active/queued sorties per airbase
+  AIRBASE_LAUNCH_STAGGER_SEC      = 45,    -- min seconds between consecutive launches from same airbase
+  AIRBASE_MAX_GROUND_BEFORE_HOLD  = 2,     -- hold new ground launches when >= N aircraft are already on apron/taxiway
+  AIRBASE_CONGESTION_RADIUS_M     = 2500,  -- scan radius around airbase center for ground aircraft
+  AIRBASE_TAXI_MAX_SPEED_MPS      = 15,    -- m/s (~29 kt): parked or taxiing speed ceiling
+  AIRBASE_BLOCKED_SEC             = 180,   -- seconds on ground before an aircraft counts as taxi/parked-blocked
+  AIRBASE_BLOCKED_THRESHOLD       = 2,     -- emit AIRBASE_ALERT when blockedCount > N (i.e. 3+ blocked)
+  AIRBASE_CONGESTION_CHECK_SEC    = 60,    -- min interval between congestion scans
+  AIRBASE_ALERT_COOLDOWN_SEC      = 180,   -- min interval between repeated alerts for the same airbase
+
   -- Per-side & per-kind Legion / Formation definitions
   DEF = {
     [coalition.side.BLUE] = {
@@ -570,13 +588,36 @@ function RD.RegisterZone(name, kind, zoneObj, initialOwner, airbaseObj)
   local whCoord = coord
   if kind == "AIRBASE" and airbaseObj then
     local ac = airbaseObj:GetCoordinate()
+    local targetAbName = airbaseObj:GetName()
+    local maxDist = RD.CONFIG.WAREHOUSE_MAX_DIST_M or 1200
+    local function bindsTargetAirbase(testCoord)
+      if not testCoord then return false end
+      local nearest = testCoord:GetClosestAirbase()
+      return nearest ~= nil and nearest:GetName() == targetAbName
+    end
+
     local c = ac:Translate(RD.CONFIG.WAREHOUSE_OFFSET_M, 45)
     local road = c:GetClosestPointToRoad()
-    if road and road:Get2DDistance(ac) <= 3000 then
+    local roadDist = road and road:Get2DDistance(ac) or math.huge
+    local whSource = "offset"
+    if road and roadDist <= maxDist and bindsTargetAirbase(road) then
       whCoord = road
-    else
+      whSource = "road"
+    elseif bindsTargetAirbase(c) then
       whCoord = c
+      whSource = "offset"
+    else
+      local near = ac:Translate(250, 45)
+      whCoord = bindsTargetAirbase(near) and near or ac
+      whSource = "clamped"
     end
+    local finalDist = math.floor(whCoord:Get2DDistance(ac) + 0.5)
+    local nearestAb = whCoord:GetClosestAirbase()
+    local nearestName = nearestAb and nearestAb:GetName() or "NONE"
+    env.info(string.format(
+      '[RD] AIRBASE_WAREHOUSE base="%s" source=%s distM=%d nearestBase="%s" match=%s',
+      tostring(targetAbName), whSource, finalDist, tostring(nearestName), tostring(nearestName == targetAbName)
+    ))
   end
 
   local ops = createOpsZoneWithVeto(zoneObj, initialOwner)
@@ -1156,6 +1197,92 @@ function RD.HandOverZone(z, newSide, restoredStock)
 
   function L:onafterCaptured() end
 
+  -- WS3: Explicit airbase binding verification, takeoff/despawn defaults, and per-airbase launch throttle
+  if z.kind == "AIRBASE" and z.airbase then
+    local expectedName = z.airbase:GetName()
+    local detectedName = (L.GetAirbaseName and L:GetAirbaseName()) or "NONE"
+    local corrected = false
+    if detectedName ~= expectedName then
+      L:SetAirbase(z.airbase)
+      corrected = true
+    end
+    local boundName = (L.GetAirbaseName and L:GetAirbaseName()) or "NONE"
+    env.info(string.format(
+      '[RD] AIRBASE_BIND base="%s" alias="%s" detected="%s" bound="%s" corrected=%s',
+      tostring(expectedName), tostring(alias), tostring(detectedName), tostring(boundName), tostring(corrected)
+    ))
+
+    local awTakeoff = RD.CONFIG.AIRBASE_TAKEOFF_TYPE or "Hot"
+    L:SetTakeoffType(awTakeoff)
+    if RD.CONFIG.AIRBASE_DESPAWN_AFTER_LANDING ~= false then
+      L:SetDespawnAfterLanding(true)
+    end
+    if RD.CONFIG.AIRBASE_DESPAWN_AFTER_HOLDING ~= false then
+      L:SetDespawnAfterHolding(true)
+    end
+    if RD.CONFIG.AIRBASE_SAFE_PARKING ~= false and L.SetSafeParkingOn then
+      L:SetSafeParkingOn()
+    end
+    if RD.CONFIG.AIRBASE_STATUS_UPDATE_SEC and L.SetStatusUpdate then
+      L:SetStatusUpdate(RD.CONFIG.AIRBASE_STATUS_UPDATE_SEC)
+    end
+
+    local origCheckQueue = L.CheckMissionQueue
+    local abName = expectedName
+    local isAirStart = type(awTakeoff) == "string" and awTakeoff:lower() == "air"
+    L._rdLastLaunchTime = 0
+    L._rdLastThrottleLog = 0
+    function L:CheckMissionQueue()
+      local now = timer.getTime()
+      if RD.CheckAirbaseCongestion and (now - (RD._LastCongestionCheck or 0)) >= (RD.CONFIG.AIRBASE_CONGESTION_CHECK_SEC or 60) then
+        pcall(RD.CheckAirbaseCongestion)
+      end
+
+      local staggerSec = RD.CONFIG.AIRBASE_LAUNCH_STAGGER_SEC or 45
+      if self._rdLastLaunchTime > 0 and (now - self._rdLastLaunchTime) < staggerSec then
+        return nil
+      end
+
+      local maxConcurrent = RD.CONFIG.AIRBASE_MAX_CONCURRENT_MISSIONS or 3
+      local onMission = (self.CountAssetsOnMission and self:CountAssetsOnMission()) or 0
+      if onMission >= maxConcurrent then
+        if (now - (self._rdLastThrottleLog or 0)) >= 60 then
+          self._rdLastThrottleLog = now
+          env.info(string.format(
+            '[RD] AIRBASE_CAP base="%s" alias="%s" activeSorties=%d maxSorties=%d reason=CONCURRENT_CAP',
+            tostring(abName), tostring(self.alias), onMission, maxConcurrent
+          ))
+        end
+        return nil
+      end
+
+      if not isAirStart then
+        local maxGround = RD.CONFIG.AIRBASE_MAX_GROUND_BEFORE_HOLD or 2
+        local groundCount = (RD._AirbaseGroundCounts and RD._AirbaseGroundCounts[abName]) or 0
+        if groundCount >= maxGround then
+          if (now - (self._rdLastThrottleLog or 0)) >= 60 then
+            self._rdLastThrottleLog = now
+            env.info(string.format(
+              '[RD] AIRBASE_CAP base="%s" alias="%s" groundCount=%d maxGround=%d reason=GROUND_CONGESTION_HOLD',
+              tostring(abName), tostring(self.alias), groundCount, maxGround
+            ))
+          end
+          return nil
+        end
+      end
+
+      local launched = origCheckQueue(self)
+      if launched then
+        self._rdLastLaunchTime = now
+        env.info(string.format(
+          '[RD] AIRBASE_LAUNCH base="%s" alias="%s" activeSorties=%d maxSorties=%d staggerSec=%d takeoff=%s',
+          tostring(abName), tostring(self.alias), onMission + 1, maxConcurrent, staggerSec, tostring(awTakeoff)
+        ))
+      end
+      return launched
+    end
+  end
+
   local kindDef = sideCfg[z.kind]
   if z.kind == "AIRBASE" and kindDef and kindDef.squadrons then
     for _, sqDef in ipairs(kindDef.squadrons) do
@@ -1163,6 +1290,16 @@ function RD.HandOverZone(z, newSide, restoredStock)
         local cnt = (restoredStock and restoredStock[sqDef.template]) or sqDef.count
         local sq = SQUADRON:New(sqDef.template, cnt, alias .. "_" .. sqDef.template)
         sq:SetGrouping(sqDef.grouping or 1)
+        -- WS3: Set takeoff & despawn on SQUADRON before AddSquadron (Moose resets asset.takeoffType = cohort.takeoffType on return)
+        local sqTakeoff = (sqDef.role == "HELO" and (RD.CONFIG.AIRBASE_HELO_TAKEOFF_TYPE or "Hot"))
+                          or (RD.CONFIG.AIRBASE_TAKEOFF_TYPE or "Hot")
+        sq:SetTakeoffType(sqTakeoff)
+        if RD.CONFIG.AIRBASE_DESPAWN_AFTER_LANDING ~= false then
+          sq:SetDespawnAfterLanding(true)
+        end
+        if RD.CONFIG.AIRBASE_DESPAWN_AFTER_HOLDING ~= false then
+          sq:SetDespawnAfterHolding(true)
+        end
         if sqDef.role == "HELO" then
           sq:SetAttribute(GROUP.Attribute.AIR_TRANSPORTHELO)
           sq:AddMissionCapability({ AUFTRAG.Type.TROOPTRANSPORT }, 100)
@@ -1230,6 +1367,126 @@ function RD.HandOverZone(z, newSide, restoredStock)
   end
 
   logInfo("HandOverZone %s -> %s (epoch=%d, alias=%s)", z.name, sideName(newSide), z.epoch, alias)
+end
+
+-- WS3: Periodic airbase taxi / parked-blocked congestion monitor (zero extra timers; also callable from EconomyTick)
+RD._AirbaseGroundTracker = RD._AirbaseGroundTracker or {}
+RD._AirbaseGroundCounts  = RD._AirbaseGroundCounts  or {}
+RD._AirbaseBlockedCounts = RD._AirbaseBlockedCounts or {}
+RD._AirbaseAlertTimes    = RD._AirbaseAlertTimes    or {}
+RD._LastCongestionCheck  = RD._LastCongestionCheck  or 0
+
+function RD.CheckAirbaseCongestion()
+  local now = timer.getTime()
+  RD._LastCongestionCheck = now
+
+  local radiusM     = RD.CONFIG.AIRBASE_CONGESTION_RADIUS_M or 2500
+  local radiusSq    = radiusM * radiusM
+  local maxTaxiSpd  = RD.CONFIG.AIRBASE_TAXI_MAX_SPEED_MPS or 15
+  local blockedSec  = RD.CONFIG.AIRBASE_BLOCKED_SEC or 180
+  local threshold   = RD.CONFIG.AIRBASE_BLOCKED_THRESHOLD or 2
+  local alertCd     = RD.CONFIG.AIRBASE_ALERT_COOLDOWN_SEC or 180
+
+  -- Collect active airbase coordinates once
+  local airbases = {}
+  local groundCounts = {}
+  local blockedCounts = {}
+  for _, z in ipairs(RD.ZoneList or {}) do
+    if z.kind == "AIRBASE" and z.airbase then
+      local ok, pt = pcall(function() return z.airbase:GetCoordinate():GetVec3() end)
+      if ok and pt then
+        local abName = z.airbase:GetName()
+        table.insert(airbases, { name = abName, x = pt.x, z = pt.z })
+        groundCounts[abName] = 0
+        blockedCounts[abName] = 0
+      end
+    end
+  end
+
+  if #airbases == 0 then
+    RD._AirbaseGroundCounts = groundCounts
+    RD._AirbaseBlockedCounts = blockedCounts
+    return {}
+  end
+
+  local seenGround = {}
+  local sides = { coalition.side.BLUE, coalition.side.RED }
+  local cats  = { Group.Category.AIRPLANE, Group.Category.HELICOPTER }
+
+  for _, side in ipairs(sides) do
+    for _, cat in ipairs(cats) do
+      local groups = coalition.getGroups(side, cat) or {}
+      for _, grp in ipairs(groups) do
+        if grp and grp:isExist() then
+          local units = grp:getUnits() or {}
+          for _, u in ipairs(units) do
+            if u and u:isExist() and u:getLife() >= 1 and (not u:getPlayerName()) and (not u:inAir()) then
+              local pt = u:getPoint()
+              if pt then
+                local bestName, bestDistSq = nil, radiusSq
+                for _, ab in ipairs(airbases) do
+                  local dx = pt.x - ab.x
+                  local dz = pt.z - ab.z
+                  local dSq = dx * dx + dz * dz
+                  if dSq <= bestDistSq then
+                    bestDistSq = dSq
+                    bestName = ab.name
+                  end
+                end
+                if bestName then
+                  groundCounts[bestName] = (groundCounts[bestName] or 0) + 1
+                  local uName = u:getName()
+                  seenGround[uName] = true
+                  local tr = RD._AirbaseGroundTracker[uName]
+                  if not tr or tr.base ~= bestName then
+                    tr = { base = bestName, since = now }
+                    RD._AirbaseGroundTracker[uName] = tr
+                  end
+                  local v = u:getVelocity()
+                  local spd = v and math.sqrt((v.x or 0) * (v.x or 0) + (v.z or 0) * (v.z or 0)) or 0
+                  if spd <= maxTaxiSpd and (now - tr.since) >= blockedSec then
+                    blockedCounts[bestName] = (blockedCounts[bestName] or 0) + 1
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  -- Prune units no longer on ground at any airbase (keeps tracker bounded)
+  for uName in pairs(RD._AirbaseGroundTracker) do
+    if not seenGround[uName] then
+      RD._AirbaseGroundTracker[uName] = nil
+    end
+  end
+
+  RD._AirbaseGroundCounts = groundCounts
+  RD._AirbaseBlockedCounts = blockedCounts
+
+  local summary = {}
+  for _, ab in ipairs(airbases) do
+    local abName = ab.name
+    local gCnt = groundCounts[abName] or 0
+    local bCnt = blockedCounts[abName] or 0
+    local alerted = false
+    if bCnt > threshold then
+      local lastAlert = RD._AirbaseAlertTimes[abName] or -alertCd
+      if (now - lastAlert) >= alertCd then
+        RD._AirbaseAlertTimes[abName] = now
+        alerted = true
+        env.info(string.format(
+          '[RD] AIRBASE_ALERT base="%s" blockedCount=%d groundCount=%d threshold=%d blockedSec=%d reason=TAXI_OR_PARKED_BLOCKED',
+          tostring(abName), bCnt, gCnt, threshold, blockedSec
+        ))
+      end
+    end
+    summary[abName] = { ground = gCnt, blocked = bCnt, alert = alerted }
+  end
+
+  return summary
 end
 
 -- ============================================================================
