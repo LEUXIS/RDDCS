@@ -1,4 +1,9 @@
 *.bak
 *.tmp
+*.log
 __pycache__/
 .DS_Store
+LWC/
+Saves/
+RD_Towns_*.lua
+RD_Adjacency_*.lua

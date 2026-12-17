@@ -1,0 +1,841 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<title>RealismoDinamico — Simulador Táctico 2D (Terreno DCS + Retribution)</title>
+<style>
+  :root {
+    --bg: #0b1017;
+    --panel: #131b26;
+    --border: #243246;
+    --text: #e2e8f0;
+    --muted: #8fa1b8;
+    --blue: #38bdf8;
+    --red: #f87171;
+    --magenta: #e879f9;
+    --yellow: #facc15;
+    --green: #34d399;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: "Segoe UI", system-ui, sans-serif; }
+  body { display: flex; height: 100vh; width: 100vw; overflow: hidden; background: var(--bg); color: var(--text); }
+  #map-wrap { flex: 1; position: relative; overflow: hidden; cursor: grab; }
+  #map-wrap:active { cursor: grabbing; }
+  canvas { display: block; width: 100%; height: 100%; }
+
+  #hud-top {
+    position: absolute; top: 12px; left: 12px; display: flex; gap: 8px; flex-wrap: wrap;
+    background: rgba(19, 27, 38, 0.92); border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px 12px; align-items: center; backdrop-filter: blur(6px);
+  }
+  button, select {
+    background: #1d293a; color: var(--text); border: 1px solid #324663; border-radius: 5px;
+    padding: 5px 10px; font-size: 12px; cursor: pointer; transition: 0.15s;
+  }
+  button:hover, select:hover { background: #293b54; }
+  button.active { background: #3b82f6; border-color: #60a5fa; color: #fff; font-weight: 600; }
+  button.danger.active { background: #dc2626; border-color: #f87171; }
+  .sep { width: 1px; height: 20px; background: var(--border); margin: 0 4px; }
+  #clock { font-family: Consolas, monospace; font-size: 13px; color: var(--yellow); min-width: 82px; }
+
+  #legend {
+    position: absolute; bottom: 12px; left: 12px;
+    background: rgba(19, 27, 38, 0.92); border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px 12px; font-size: 11px; line-height: 1.65; color: var(--muted);
+  }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+
+  #sidebar {
+    width: 350px; background: var(--panel); border-left: 1px solid var(--border);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .section { padding: 12px 14px; border-bottom: 1px solid var(--border); }
+  .section h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 8px; }
+  .layers { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; font-size: 12px; }
+  .layers label { display: flex; align-items: center; gap: 6px; cursor: pointer; color: #cbd5e1; }
+  #inspector { font-size: 12px; line-height: 1.5; min-height: 108px; color: #cbd5e1; }
+  .kv { display: flex; justify-content: space-between; border-bottom: 1px dashed #1f2c3d; padding: 2px 0; }
+  .badge { padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: 700; }
+  #log-box {
+    flex: 1; overflow-y: auto; padding: 10px 14px; font-family: Consolas, monospace;
+    font-size: 11px; line-height: 1.45; color: #b8c7db; background: #0e151f;
+  }
+  .log-line { margin-bottom: 4px; border-bottom: 1px solid rgba(255,255,255,0.04); padding-bottom: 2px; }
+</style>
+</head>
+<body>
+  <div id="map-wrap">
+    <canvas id="cv"></canvas>
+    <div id="hud-top">
+      <button id="btn-play" class="active">⏸ Pausa</button>
+      <button id="btn-step">+30s</button>
+      <select id="sel-speed">
+        <option value="1">1x</option>
+        <option value="5" selected>5x</option>
+        <option value="20">20x</option>
+        <option value="50">50x</option>
+      </select>
+      <button id="btn-reset">↺ Reset</button>
+      <span id="clock">T+00:00</span>
+      <div class="sep"></div>
+      <button id="btn-north">Corredor NORTE</button>
+      <button id="btn-south">Corredor SUR</button>
+      <button id="btn-all">Teatro Completo</button>
+      <div class="sep"></div>
+      <button id="mode-inspect" class="active">🔍 Inspeccionar</button>
+      <button id="mode-strike" class="danger">💥 Simular BAI / CAS (Clic)</button>
+    </div>
+
+    <div id="legend">
+      <div><span class="dot" style="background:#e879f9"></span><b>Línea MAGENTA (hop 0):</b> Frente FLOT + 3 Pelotones visibles/bando (Centro + 2 Flancos)</div>
+      <div><span class="dot" style="background:#facc15"></span><b>Línea AMARILLA (hop 1):</b> Depósito Brigada + Artillería + Salida de Camiones 8-15 km</div>
+      <div><span class="dot" style="background:#ef4444"></span><b>Retaguardia ROJA/AZUL (hop ≥ 2):</b> Producción virtual (TIMED)</div>
+      <div><span class="dot" style="background:#1e3a2f;border:1px solid #34d399"></span>Terreno Transitable &nbsp;|&nbsp; <span class="dot" style="background:#3b1d2a;border:1px solid #f43f5e"></span>Ríos / Acantilados / Exclusión &nbsp;|&nbsp; <span class="dot" style="background:#fb923c"></span>Estructuras DCS</div>
+    </div>
+  </div>
+
+  <div id="sidebar">
+    <div class="section">
+      <h3>Capas del Mapa 2D (DCS + Retribution)</h3>
+      <div class="layers">
+        <label><input type="checkbox" id="ly-land" checked /> Terreno Transitable</label>
+        <label><input type="checkbox" id="ly-excl" checked /> Ríos / Montañas</label>
+        <label><input type="checkbox" id="ly-sea" checked /> Mar Negro</label>
+        <label><input type="checkbox" id="ly-struct" checked /> Estructuras DCS</label>
+        <label><input type="checkbox" id="ly-retroads" /> Red Retribution</label>
+        <label><input type="checkbox" id="ly-rdroads" checked /> Caminos Campaña</label>
+        <label><input type="checkbox" id="ly-corr" checked /> Waypoints N/S</label>
+        <label><input type="checkbox" id="ly-flot" checked /> Línea FLOT + Escalón</label>
+      </div>
+    </div>
+    <div class="section">
+      <h3>Inspector Táctico (Clic en Pelotón / Camión / Pueblo)</h3>
+      <div id="inspector">Haz clic en cualquier pelotón, convoy logístico o pueblo para ver su estado, terreno, cobertura y razón de decisión.</div>
+    </div>
+    <div class="section" style="padding-bottom:6px;border-bottom:none;">
+      <h3>Decisiones IA Terrestre &amp; Logística</h3>
+    </div>
+    <div id="log-box"></div>
+  </div>
+
+<script src="caucasus_2d_data.js"></script>
+<script>
+(() => {
+  const MAP = window.CAUCASUS_2D;
+  if (!MAP) {
+    alert("No se encontró caucasus_2d_data.js. Ejecuta python sim2d/build_map_data.py");
+    return;
+  }
+
+  const RED = 1, BLUE = 2;
+  const cv = document.getElementById("cv");
+  const ctx = cv.getContext("2d");
+
+  // Camera: DCS +X = North (screen UP), +Z = East (screen RIGHT)
+  let camX = -175000, camZ = 515000, zoom = 0.0065;
+  let dragging = false, lastMX = 0, lastMY = 0, movedPx = 0;
+  let clickMode = "inspect";
+  let selectedEntity = null;
+  let running = true;
+
+  function resize() {
+    cv.width = cv.parentElement.clientWidth;
+    cv.height = cv.parentElement.clientHeight;
+  }
+  window.addEventListener("resize", resize);
+  resize();
+
+  function w2s(wx, wz) {
+    return [
+      (wz - camZ) * zoom + cv.width * 0.5,
+      -(wx - camX) * zoom + cv.height * 0.5
+    ];
+  }
+  function s2w(sx, sy) {
+    return [
+      camX - (sy - cv.height * 0.5) / zoom,
+      camZ + (sx - cv.width * 0.5) / zoom
+    ];
+  }
+
+  // Index polygons with bounding boxes for fast 2D walkability & river/obstacle checks
+  function indexPolys(polys) {
+    return polys.map(rings => {
+      const ext = rings[0] || [];
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (const [x, z] of ext) {
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      }
+      return { minX, maxX, minZ, maxZ, rings };
+    });
+  }
+  const incIdx = indexPolys(MAP.landmap.inclusion);
+  const excIdx = indexPolys(MAP.landmap.exclusion);
+  const seaIdx = indexPolys(MAP.landmap.sea);
+
+  function ptInRing(px, pz, ring) {
+    let inside = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const xi = ring[i][0], zi = ring[i][1];
+      const xj = ring[j][0], zj = ring[j][1];
+      if (((zi > pz) !== (zj > pz)) && (px < (xj - xi) * (pz - zi) / ((zj - zi) || 1e-9) + xi)) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  }
+  function inIndexedPolys(px, pz, list) {
+    for (const b of list) {
+      if (px >= b.minX && px <= b.maxX && pz >= b.minZ && pz <= b.maxZ) {
+        if (ptInRing(px, pz, b.rings[0])) {
+          let inHole = false;
+          for (let h = 1; h < b.rings.length; h++) {
+            if (ptInRing(px, pz, b.rings[h])) { inHole = true; break; }
+          }
+          if (!inHole) return true;
+        }
+      }
+    }
+    return false;
+  }
+  function isWalkable(px, pz) {
+    if (inIndexedPolys(px, pz, seaIdx)) return false;
+    if (inIndexedPolys(px, pz, excIdx)) return false;
+    if (incIdx.length && !inIndexedPolys(px, pz, incIdx)) return false;
+    return true;
+  }
+  function structureCover(px, pz) {
+    const r2 = 650 * 650;
+    for (const s of MAP.structures) {
+      const dx = px - s.x, dz = pz - s.z;
+      if (dx * dx + dz * dz <= r2) return 0.25;
+    }
+    return 0.0;
+  }
+  function losFactor(ax, az, bx, bz) {
+    let blocked = 0;
+    for (const t of [0.25, 0.5, 0.75]) {
+      if (inIndexedPolys(ax + (bx - ax) * t, az + (bz - az) * t, excIdx)) blocked++;
+    }
+    return Math.max(0.35, 1.0 - 0.22 * blocked);
+  }
+  function findValidFlank(cx, cz, fx, fz, latSign) {
+    const lx = -fz * latSign, lz = fx * latSign;
+    for (const dist of [780, 550, 1000, 350, 180]) {
+      for (const fwd of [0, -220, 220]) {
+        const tx = cx + lx * dist + fx * fwd;
+        const tz = cz + lz * dist + fz * fwd;
+        if (isWalkable(tx, tz)) return { x: tx, z: tz, chan: false, cov: structureCover(tx, tz) };
+      }
+    }
+    return { x: cx - fx * 130 * latSign, z: cz - fz * 130 * latSign, chan: true, cov: 0 };
+  }
+
+  // Simulation State
+  let simTime = 0;
+  let zones = {};
+  let clashes = {};
+  let convoys = [];
+  let artyFlashes = [];
+
+  function addLog(msg) {
+    const mm = String(Math.floor(simTime / 60)).padStart(2, "0");
+    const ss = String(Math.floor(simTime % 60)).padStart(2, "0");
+    const box = document.getElementById("log-box");
+    const div = document.createElement("div");
+    div.className = "log-line";
+    div.textContent = `[${mm}:${ss}] ${msg}`;
+    box.prepend(div);
+    while (box.children.length > 90) box.removeChild(box.lastChild);
+  }
+
+  function initSim() {
+    simTime = 0;
+    zones = {};
+    clashes = {};
+    convoys = [];
+    artyFlashes = [];
+    document.getElementById("log-box").innerHTML = "";
+    for (const z of MAP.zones) {
+      zones[z.name] = { ...z, neighbors: [...z.neighbors] };
+    }
+    for (const z of Object.values(zones)) {
+      z.neighbors = z.neighbors.filter(n => zones[n] && (!z.corridor || !zones[n].corridor || z.corridor === zones[n].corridor));
+    }
+    recomputeHopsAndClashes();
+    addLog("Simulación 2D iniciada sobre terreno real DCS + Retribution.");
+  }
+
+  function findYellowSupport(frontZ) {
+    let best = null, bestD = Infinity;
+    for (const nbName of frontZ.neighbors) {
+      const nb = zones[nbName];
+      if (nb && nb.owner === frontZ.owner && nb.hop >= 1) {
+        const d = Math.hypot(nb.x - frontZ.x, nb.z - frontZ.z);
+        if (d < bestD) { bestD = d; best = nb; }
+      }
+    }
+    return best;
+  }
+
+  function spawnClash(key, bz, rz) {
+    const mx = 0.5 * (bz.x + rz.x), mz = 0.5 * (bz.z + rz.z);
+    const dx = rz.x - bz.x, dz = rz.z - bz.z;
+    const dist = Math.max(1, Math.hypot(dx, dz));
+    const ux = dx / dist, uz = dz / dist;
+    const standoff = Math.min(1150, dist * 0.24);
+    const platoons = [];
+
+    for (const [side, az, dSign] of [[BLUE, bz, 1], [RED, rz, -1]]) {
+      const cx = mx - ux * standoff * dSign;
+      const cz = mz - uz * standoff * dSign;
+      const fx = ux * dSign, fz = uz * dSign;
+      for (const [role, lat] of [["CENTRO", 0], ["FLANCO_IZQ", -1], ["FLANCO_DER", 1]]) {
+        const pos = (lat === 0)
+          ? { x: cx, z: cz, chan: false, cov: structureCover(cx, cz) }
+          : findValidFlank(cx, cz, fx, fz, lat);
+        platoons.push({
+          id: `${side === BLUE ? "BLUE" : "RED"}_${az.name}_${role}`,
+          side, home: az.name, role, lat,
+          x: pos.x, z: pos.z,
+          strength: 100, ammo: 100, cover: pos.cov, channelized: pos.chan,
+          decision: pos.chan ? "CANALIZADO_POR_RIO_O_MONTAÑA" : "DESPLIEGUE_EN_ABANICO"
+        });
+        if (pos.chan) {
+          addLog(`${side === BLUE ? "BLUE" : "RED"} ${role} (${az.name}): río/acantilado detectado -> canalizado a eje vial.`);
+        }
+      }
+    }
+    addLog(`FRENTE ACTIVO [${bz.corridor || "CORR"}]: ${bz.name} (AZUL) <-> ${rz.name} (ROJO)`);
+    return { key, corridor: bz.corridor, blueZone: bz.name, redZone: rz.name, ux, uz, mx, mz, platoons };
+  }
+
+  function recomputeHopsAndClashes() {
+    const q = [];
+    for (const z of Object.values(zones)) z.hop = 99;
+    for (const z of Object.values(zones)) {
+      if (z.owner === BLUE || z.owner === RED) {
+        for (const nbName of z.neighbors) {
+          const nb = zones[nbName];
+          if (nb && (nb.owner === BLUE || nb.owner === RED) && nb.owner !== z.owner) {
+            z.hop = 0; q.push(z); break;
+          }
+        }
+      }
+    }
+    while (q.length) {
+      const cur = q.shift();
+      for (const nbName of cur.neighbors) {
+        const nb = zones[nbName];
+        if (nb && nb.owner === cur.owner && nb.hop > cur.hop + 1) {
+          nb.hop = cur.hop + 1; q.push(nb);
+        }
+      }
+    }
+
+    const byCorr = { NORTH: [], SOUTH: [] };
+    const seen = new Set();
+    for (const z of Object.values(zones)) {
+      if (z.hop === 0 && z.corridor && byCorr[z.corridor]) {
+        for (const nbName of z.neighbors) {
+          const nb = zones[nbName];
+          if (nb && nb.hop === 0 && nb.owner !== z.owner && (nb.owner === BLUE || nb.owner === RED)) {
+            const k = [z.name, nb.name].sort().join("||");
+            if (!seen.has(k)) {
+              seen.add(k);
+              const d = Math.hypot(z.x - nb.x, z.z - nb.z);
+              byCorr[z.corridor].push({ d, k, a: z, b: nb });
+            }
+          }
+        }
+      }
+    }
+    const activeKeys = new Set();
+    for (const cname of ["NORTH", "SOUTH"]) {
+      byCorr[cname].sort((x, y) => x.d - y.d);
+      for (const item of byCorr[cname].slice(0, 2)) {
+        activeKeys.add(item.k);
+        if (!clashes[item.k]) {
+          const bz = item.a.owner === BLUE ? item.a : item.b;
+          const rz = item.a.owner === BLUE ? item.b : item.a;
+          clashes[item.k] = spawnClash(item.k, bz, rz);
+        }
+      }
+    }
+    for (const k of Object.keys(clashes)) {
+      if (!activeKeys.has(k)) delete clashes[k];
+    }
+  }
+
+  function stepSim(dt = 30) {
+    simTime += dt;
+    const mm = String(Math.floor(simTime / 60)).padStart(2, "0");
+    const ss = String(Math.floor(simTime % 60)).padStart(2, "0");
+    document.getElementById("clock").textContent = `T+${mm}:${ss}`;
+    artyFlashes = artyFlashes.filter(f => (simTime - f.t) < 45);
+
+    // 1. Virtual RED (hop>=2) -> YELLOW (hop=1) supply transfer
+    if (Math.floor(simTime) % 120 === 0) {
+      for (const z of Object.values(zones)) {
+        if (z.hop >= 2) {
+          z.supply = Math.min(200, z.supply + 6);
+          for (const nbName of z.neighbors) {
+            const nb = zones[nbName];
+            if (nb && nb.owner === z.owner && nb.hop === 1 && z.supply > 70 && nb.supply < 175) {
+              z.supply -= 14; nb.supply = Math.min(200, nb.supply + 14);
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Physical Convoys (Yellow -> Magenta)
+    const nextConvoys = [];
+    for (const cv of convoys) {
+      const stepM = 16 * dt;
+      const dx = cv.tx - cv.x, dz = cv.tz - cv.z;
+      const rem = Math.hypot(dx, dz);
+      if (rem <= stepM) {
+        const dest = zones[cv.to];
+        if (dest && dest.owner === cv.side) {
+          dest.supply = Math.min(200, dest.supply + cv.amount);
+          for (const cl of Object.values(clashes)) {
+            for (const p of cl.platoons) {
+              if (p.home === dest.name && p.side === cv.side && p.strength > 0) {
+                p.ammo = Math.min(100, p.ammo + 45);
+                p.strength = Math.min(100, p.strength + 16);
+              }
+            }
+          }
+          addLog(`CONVOY LLEGÓ: ${cv.from} -> ${cv.to} (+munición y reemplazos)`);
+        }
+      } else {
+        cv.x += (dx / rem) * stepM;
+        cv.z += (dz / rem) * stepM;
+        nextConvoys.push(cv);
+      }
+    }
+    convoys = nextConvoys;
+
+    // 3. Clashes: Artillery, Supply Requests, Platoon Movement & Combat
+    const captures = [];
+    for (const cl of Object.values(clashes)) {
+      const bz = zones[cl.blueZone], rz = zones[cl.redZone];
+      const bPl = cl.platoons.filter(p => p.side === BLUE && p.strength > 0);
+      const rPl = cl.platoons.filter(p => p.side === RED && p.strength > 0);
+      if (!bPl.length || !rPl.length) continue;
+
+      if (Math.floor(simTime) % 90 === 0) {
+        for (const [side, fz, enemies] of [[BLUE, bz, rPl], [RED, rz, bPl]]) {
+          const sup = findYellowSupport(fz);
+          if (sup && sup.supply >= 25 && enemies.length) {
+            sup.supply -= 6;
+            const tgt = enemies.reduce((a, b) => a.strength > b.strength ? a : b);
+            const dmg = 5.5 * (1 - tgt.cover);
+            tgt.strength = Math.max(0, tgt.strength - dmg);
+            artyFlashes.push({ fx: sup.x, fz: sup.z, tx: tgt.x, tz: tgt.z, side, t: simTime });
+            addLog(`ARTILLERÍA [${side === BLUE ? "AZUL" : "ROJA"}] desde ${sup.name} -> ${tgt.role} (-${dmg.toFixed(1)}%)`);
+          }
+        }
+      }
+
+      for (const [side, fz, friends] of [[BLUE, bz, bPl], [RED, rz, rPl]]) {
+        const needs = friends.some(p => p.ammo < 45 || p.strength < 65);
+        const active = convoys.some(c => c.to === fz.name && c.side === side);
+        if (needs && !active) {
+          const sup = findYellowSupport(fz);
+          if (sup && sup.supply >= 35) {
+            sup.supply -= 25;
+            convoys.push({
+              id: `CONVOY_${sup.name}_${fz.name}_${Math.floor(simTime)}`,
+              side, from: sup.name, to: fz.name,
+              x: sup.x, z: sup.z, tx: fz.x, tz: fz.z, amount: 25
+            });
+            addLog(`CONVOY 3D [${side === BLUE ? "AZUL" : "ROJO"}]: Amarillo ${sup.name} -> Magenta ${fz.name}`);
+          }
+        }
+      }
+
+      const bTot = bPl.reduce((s, p) => s + p.strength, 0);
+      const rTot = rPl.reduce((s, p) => s + p.strength, 0);
+
+      for (const p of cl.platoons) {
+        if (p.strength <= 0) { p.decision = "DESTRUIDO"; continue; }
+        const enemies = p.side === BLUE ? rPl : bPl;
+        if (!enemies.length) continue;
+        let tgt = enemies[0], bestD = Infinity;
+        for (const e of enemies) {
+          const d = Math.hypot(e.x - p.x, e.z - p.z);
+          if (d < bestD) { bestD = d; tgt = e; }
+        }
+        const dSign = p.side === BLUE ? 1 : -1;
+        const fx = cl.ux * dSign, fz = cl.uz * dSign;
+        const ratio = (p.side === BLUE ? bTot : rTot) / Math.max(1, p.side === BLUE ? rTot : bTot);
+
+        if (p.strength < 30 || p.ammo < 15) {
+          p.decision = "REPLIEGUE_A_COBERTURA (baja munición/fuerza)";
+          const nx = p.x - fx * 90, nz = p.z - fz * 90;
+          if (isWalkable(nx, nz)) { p.x = nx; p.z = nz; p.cover = structureCover(nx, nz); }
+        } else if ((ratio > 1.12 && p.ammo > 30 && bestD > 450) || bestD > 2200) {
+          const nx = p.x + fx * 110, nz = p.z + fz * 110;
+          if (isWalkable(nx, nz)) {
+            p.x = nx; p.z = nz; p.cover = structureCover(nx, nz);
+            p.decision = "ASALTO_POR_SALTOS (+110m)";
+          } else {
+            const ez = p.side === BLUE ? rz : bz;
+            const rdx = ez.x - p.x, rdz = ez.z - p.z;
+            const rl = Math.max(1, Math.hypot(rdx, rdz));
+            const sx = p.x + (rdx / rl) * 100, sz = p.z + (rdz / rl) * 100;
+            if (isWalkable(sx, sz)) { p.x = sx; p.z = sz; }
+            p.decision = "RODEANDO_RIO_O_MONTAÑA_POR_CAMINO";
+          }
+        } else {
+          p.decision = "FUEGO_SOSTENIDO_EN_POSICION";
+        }
+
+        if (bestD <= 2600 && p.ammo > 5) {
+          const los = losFactor(p.x, p.z, tgt.x, tgt.z);
+          const rMod = Math.max(0.35, 1.0 - bestD / 3400);
+          const dmg = (p.strength / 100) * 3.6 * los * rMod * (1 - tgt.cover);
+          tgt.strength = Math.max(0, tgt.strength - dmg);
+          p.ammo = Math.max(0, p.ammo - 2.4);
+          p.lastLos = los;
+        }
+      }
+
+      const bAfter = cl.platoons.filter(p => p.side === BLUE).reduce((s, p) => s + p.strength, 0);
+      const rAfter = cl.platoons.filter(p => p.side === RED).reduce((s, p) => s + p.strength, 0);
+      if (rAfter < 75 && bAfter > 110) captures.push([rz, BLUE, bz.name]);
+      else if (bAfter < 75 && rAfter > 110) captures.push([bz, RED, rz.name]);
+    }
+
+    for (const [loserZ, winSide, fromName] of captures) {
+      if (loserZ.owner !== winSide) {
+        loserZ.owner = winSide;
+        loserZ.supply = 55;
+        addLog(`🚩 CAPTURA: ${loserZ.name} tomado por ${winSide === BLUE ? "AZUL" : "ROJO"} desde ${fromName} -> FLOT avanza 8 km!`);
+        recomputeHopsAndClashes();
+      }
+    }
+    if (selectedEntity) updateInspector();
+  }
+
+  function drawPolys(polys, fillStyle, strokeStyle, lineWidth = 1) {
+    ctx.fillStyle = fillStyle;
+    ctx.strokeStyle = strokeStyle;
+    ctx.lineWidth = lineWidth;
+    for (const rings of polys) {
+      ctx.beginPath();
+      for (const ring of rings) {
+        for (let i = 0; i < ring.length; i++) {
+          const [sx, sy] = w2s(ring[i][0], ring[i][1]);
+          if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+        }
+        ctx.closePath();
+      }
+      ctx.fill("evenodd");
+      if (strokeStyle) ctx.stroke();
+    }
+  }
+
+  function render() {
+    ctx.clearRect(0, 0, cv.width, cv.height);
+
+    if (document.getElementById("ly-sea").checked) {
+      drawPolys(MAP.landmap.sea, "rgba(14, 42, 71, 0.75)", "rgba(56, 189, 248, 0.3)", 1);
+    }
+    if (document.getElementById("ly-land").checked) {
+      drawPolys(MAP.landmap.inclusion, "rgba(22, 52, 39, 0.45)", "rgba(52, 211, 153, 0.25)", 1);
+    }
+    if (document.getElementById("ly-excl").checked) {
+      drawPolys(MAP.landmap.exclusion, "rgba(76, 24, 42, 0.50)", "rgba(244, 63, 94, 0.32)", 1);
+    }
+
+    // Retribution road graph
+    if (document.getElementById("ly-retroads").checked) {
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.22)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (const [a, b] of MAP.retribution_roads.edges) {
+        const pa = MAP.retribution_roads.nodes[a], pb = MAP.retribution_roads.nodes[b];
+        if (pa && pb) {
+          const [ax, ay] = w2s(pa[0], pa[1]), [bx, by] = w2s(pb[0], pb[1]);
+          ctx.moveTo(ax, ay); ctx.lineTo(bx, by);
+        }
+      }
+      ctx.stroke();
+    }
+
+    // DCS Scenery Ground Structures
+    if (document.getElementById("ly-struct").checked) {
+      ctx.fillStyle = "rgba(251, 146, 60, 0.85)";
+      for (const s of MAP.structures) {
+        const [sx, sy] = w2s(s.x, s.z);
+        if (sx >= -10 && sx <= cv.width + 10 && sy >= -10 && sy <= cv.height + 10) {
+          ctx.fillRect(sx - 2.5, sy - 2.5, 5, 5);
+        }
+      }
+    }
+
+    // Open Corridor Waypoint Routes (NORTH / SOUTH)
+    if (document.getElementById("ly-corr").checked) {
+      ctx.save();
+      ctx.setLineDash([8, 6]);
+      ctx.lineWidth = 2;
+      for (const [cname, pts] of Object.entries(MAP.corridors)) {
+        ctx.strokeStyle = cname === "NORTH" ? "rgba(167, 139, 250, 0.55)" : "rgba(45, 212, 191, 0.55)";
+        ctx.beginPath();
+        pts.forEach((p, idx) => {
+          const [sx, sy] = w2s(p[0], p[1]);
+          if (idx === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+        });
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Campaign road edges
+    if (document.getElementById("ly-rdroads").checked) {
+      for (const [aName, bName] of MAP.zone_edges) {
+        const a = zones[aName], b = zones[bName];
+        if (!a || !b) continue;
+        if (a.corridor && b.corridor && a.corridor !== b.corridor) continue;
+        const [ax, ay] = w2s(a.x, a.z), [bx, by] = w2s(b.x, b.z);
+        ctx.beginPath();
+        ctx.moveTo(ax, ay); ctx.lineTo(bx, by);
+        if (a.owner !== b.owner) {
+          ctx.strokeStyle = "rgba(232, 121, 249, 0.75)";
+          ctx.lineWidth = 2.2;
+        } else {
+          ctx.strokeStyle = a.owner === BLUE ? "rgba(56, 189, 248, 0.30)" : "rgba(248, 113, 113, 0.30)";
+          ctx.lineWidth = 1.3;
+        }
+        ctx.stroke();
+      }
+    }
+
+    // Continuous Perpendicular FLOT Line (Magenta) across active contacts
+    const showFlot = document.getElementById("ly-flot").checked;
+    if (showFlot) {
+      ctx.save();
+      ctx.strokeStyle = "#e879f9";
+      ctx.lineWidth = 3.5;
+      ctx.setLineDash([10, 6]);
+      for (const cl of Object.values(clashes)) {
+        const bz = zones[cl.blueZone], rz = zones[cl.redZone];
+        if (!bz || !rz) continue;
+        const mx = 0.5 * (bz.x + rz.x), mz = 0.5 * (bz.z + rz.z);
+        const px = -cl.uz * 14000, pz = cl.ux * 14000;
+        const [x1, y1] = w2s(mx - px, mz - pz);
+        const [x2, y2] = w2s(mx + px, mz + pz);
+        ctx.beginPath();
+        ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Zones colored by 3-Echelon Role (Magenta hop 0, Yellow hop 1, Red/Blue rear hop>=2)
+    for (const z of Object.values(zones)) {
+      const [sx, sy] = w2s(z.x, z.z);
+      if (sx < -30 || sx > cv.width + 30 || sy < -30 || sy > cv.height + 30) continue;
+      let fill = z.owner === BLUE ? "#2563eb" : "#dc2626";
+      let ring = "#ffffff";
+      let rad = z.kind === "AIRBASE" ? 7 : 4.2;
+      if (showFlot && z.hop === 0) { ring = "#e879f9"; rad = 6; }
+      else if (showFlot && z.hop === 1) { ring = "#facc15"; rad = 5.5; }
+
+      ctx.beginPath();
+      ctx.arc(sx, sy, rad, 0, Math.PI * 2);
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.lineWidth = (z.hop <= 1) ? 2.2 : 1;
+      ctx.strokeStyle = ring;
+      ctx.stroke();
+
+      if (zoom > 0.008 || z.kind === "AIRBASE" || z.hop <= 1) {
+        ctx.fillStyle = z.hop === 0 ? "#f5d0fe" : (z.hop === 1 ? "#fef08a" : "#94a3b8");
+        ctx.font = "10px Segoe UI";
+        ctx.fillText(z.name, sx + rad + 3, sy + 3);
+      }
+    }
+
+    // Artillery trajectories
+    for (const af of artyFlashes) {
+      const [x1, y1] = w2s(af.fx, af.fz), [x2, y2] = w2s(af.tx, af.tz);
+      ctx.save();
+      ctx.strokeStyle = "#facc15";
+      ctx.setLineDash([3, 4]);
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+      ctx.fillStyle = "rgba(250, 204, 21, 0.55)";
+      ctx.beginPath(); ctx.arc(x2, y2, 9, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+
+    // Physical Convoys (Yellow -> Magenta)
+    for (const c of convoys) {
+      const [sx, sy] = w2s(c.x, c.z);
+      ctx.fillStyle = "#facc15";
+      ctx.strokeStyle = c.side === BLUE ? "#0284c7" : "#b91c1c";
+      ctx.lineWidth = 2;
+      ctx.fillRect(sx - 4.5, sy - 4.5, 9, 9);
+      ctx.strokeRect(sx - 4.5, sy - 4.5, 9, 9);
+    }
+
+    // NATO Platoon Counters (3 per side per active clash)
+    for (const cl of Object.values(clashes)) {
+      for (const p of cl.platoons) {
+        if (p.strength <= 0) continue;
+        const [sx, sy] = w2s(p.x, p.z);
+        const w = 16, h = 11;
+        ctx.fillStyle = p.side === BLUE ? "#0ea5e9" : "#ef4444";
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = (selectedEntity && selectedEntity.ref === p) ? 2.5 : 1.2;
+        ctx.fillRect(sx - w/2, sy - h/2, w, h);
+        ctx.strokeRect(sx - w/2, sy - h/2, w, h);
+        // NATO infantry/mech X
+        ctx.beginPath();
+        ctx.moveTo(sx - w/2, sy - h/2); ctx.lineTo(sx + w/2, sy + h/2);
+        ctx.moveTo(sx + w/2, sy - h/2); ctx.lineTo(sx - w/2, sy + h/2);
+        ctx.stroke();
+        // Strength bar
+        ctx.fillStyle = "#22c55e";
+        ctx.fillRect(sx - w/2, sy - h/2 - 4, w * (p.strength / 100), 2.5);
+      }
+    }
+
+    requestAnimationFrame(render);
+  }
+
+  function updateInspector() {
+    const el = document.getElementById("inspector");
+    if (!selectedEntity) return;
+    if (selectedEntity.kind === "platoon") {
+      const p = selectedEntity.ref;
+      el.innerHTML = `
+        <div class="kv"><span>Pelotón:</span><b>${p.id}</b></div>
+        <div class="kv"><span>Decisión IA:</span><span class="badge" style="background:#3b82f6">${p.decision}</span></div>
+        <div class="kv"><span>Fuerza / Munición:</span><b>${p.strength.toFixed(1)}% / ${p.ammo.toFixed(1)}%</b></div>
+        <div class="kv"><span>Terreno Transitable:</span><b>${isWalkable(p.x, p.z) ? "SÍ (Tierra firme)" : "NO (Obstáculo)"}</b></div>
+        <div class="kv"><span>Cobertura Estructuras:</span><b>+${Math.round(p.cover * 100)}% defensa</b></div>
+        <div class="kv"><span>Factor LOS último tiro:</span><b>${((p.lastLos || 1) * 100).toFixed(0)}%</b></div>
+      `;
+    } else if (selectedEntity.kind === "convoy") {
+      const c = selectedEntity.ref;
+      el.innerHTML = `
+        <div class="kv"><span>Convoy Físico 3D:</span><b>${c.from} → ${c.to}</b></div>
+        <div class="kv"><span>Carga:</span><b>+${c.amount} Suministro / Munición</b></div>
+        <div class="kv"><span>Rol:</span><b>Línea Amarilla → Frente Magenta</b></div>
+      `;
+    } else if (selectedEntity.kind === "zone") {
+      const z = selectedEntity.ref;
+      const ech = z.hop === 0 ? "MAGENTA (Frente hop 0)" : (z.hop === 1 ? "AMARILLO (Apoyo hop 1)" : `RETAGUARDIA (hop ${z.hop})`);
+      el.innerHTML = `
+        <div class="kv"><span>Pueblo / Base:</span><b>${z.name} (${z.kind})</b></div>
+        <div class="kv"><span>Bando / Corredor:</span><b>${z.owner === BLUE ? "BLUE" : "RED"} / ${z.corridor || "N/A"}</b></div>
+        <div class="kv"><span>Escalón:</span><b>${ech}</b></div>
+        <div class="kv"><span>Suministro:</span><b>${z.supply.toFixed(1)} / 200</b></div>
+        <div class="kv"><span>Conexiones Viales:</span><b>${z.neighbors.join(", ") || "Ninguna"}</b></div>
+      `;
+    }
+  }
+
+  // Mouse interaction
+  cv.addEventListener("mousedown", e => { dragging = true; lastMX = e.clientX; lastMY = e.clientY; movedPx = 0; });
+  window.addEventListener("mouseup", () => { dragging = false; });
+  window.addEventListener("mousemove", e => {
+    if (!dragging) return;
+    const dx = e.clientX - lastMX, dy = e.clientY - lastMY;
+    movedPx += Math.hypot(dx, dy);
+    camZ -= dx / zoom;
+    camX += dy / zoom;
+    lastMX = e.clientX; lastMY = e.clientY;
+  });
+  cv.addEventListener("wheel", e => {
+    e.preventDefault();
+    const [wx, wz] = s2w(e.offsetX, e.offsetY);
+    const factor = e.deltaY < 0 ? 1.22 : 0.82;
+    zoom = Math.max(0.0008, Math.min(0.18, zoom * factor));
+    camZ = wz - (e.offsetX - cv.width * 0.5) / zoom;
+    camX = wx + (e.offsetY - cv.height * 0.5) / zoom;
+  }, { passive: false });
+
+  cv.addEventListener("click", e => {
+    if (movedPx > 6) return;
+    const mx = e.offsetX, my = e.offsetY;
+    let best = null, bestPx = 18;
+
+    for (const cl of Object.values(clashes)) {
+      for (const p of cl.platoons) {
+        if (p.strength <= 0) continue;
+        const [sx, sy] = w2s(p.x, p.z);
+        const d = Math.hypot(sx - mx, sy - my);
+        if (d < bestPx) { bestPx = d; best = { kind: "platoon", ref: p }; }
+      }
+    }
+    for (const c of convoys) {
+      const [sx, sy] = w2s(c.x, c.z);
+      const d = Math.hypot(sx - mx, sy - my);
+      if (d < bestPx) { bestPx = d; best = { kind: "convoy", ref: c }; }
+    }
+    if (!best) {
+      for (const z of Object.values(zones)) {
+        const [sx, sy] = w2s(z.x, z.z);
+        const d = Math.hypot(sx - mx, sy - my);
+        if (d < 14) { best = { kind: "zone", ref: z }; break; }
+      }
+    }
+    if (!best) return;
+
+    if (clickMode === "strike") {
+      if (best.kind === "convoy") {
+        convoys = convoys.filter(c => c !== best.ref);
+        addLog(`💥 BAI JUGADOR: Convoy ${best.ref.from} -> ${best.ref.to} DESTRUIDO en carretera!`);
+      } else if (best.kind === "platoon") {
+        best.ref.strength = Math.max(0, best.ref.strength - 45);
+        addLog(`💥 CAS JUGADOR: Ataque aéreo sobre ${best.ref.id} (-45% fuerza)!`);
+      } else if (best.kind === "zone") {
+        best.ref.supply = Math.max(0, best.ref.supply - 60);
+        addLog(`💥 STRIKE JUGADOR: Depósito/Nodo ${best.ref.name} golpeado (-60 suministro)!`);
+      }
+    }
+    selectedEntity = best;
+    updateInspector();
+  });
+
+  // UI Controls
+  document.getElementById("btn-play").onclick = e => {
+    running = !running;
+    e.target.textContent = running ? "⏸ Pausa" : "▶ Play";
+    e.target.classList.toggle("active", running);
+  };
+  document.getElementById("btn-step").onclick = () => stepSim(30);
+  document.getElementById("btn-reset").onclick = () => initSim();
+  document.getElementById("btn-south").onclick = () => { camX = -188000; camZ = 515000; zoom = 0.012; };
+  document.getElementById("btn-north").onclick = () => { camX = -105000; camZ = 710000; zoom = 0.0085; };
+  document.getElementById("btn-all").onclick   = () => { camX = -155000; camZ = 620000; zoom = 0.0022; };
+  document.getElementById("mode-inspect").onclick = e => {
+    clickMode = "inspect";
+    e.target.classList.add("active");
+    document.getElementById("mode-strike").classList.remove("active");
+  };
+  document.getElementById("mode-strike").onclick = e => {
+    clickMode = "strike";
+    e.target.classList.add("active");
+    document.getElementById("mode-inspect").classList.remove("active");
+  };
+
+  initSim();
+  render();
+
+  setInterval(() => {
+    if (!running) return;
+    const spd = Number(document.getElementById("sel-speed").value) || 5;
+    const ticks = spd >= 50 ? 5 : (spd >= 20 ? 2 : 1);
+    for (let i = 0; i < ticks; i++) stepSim(30);
+  }, 400);
+})();
+</script>
+</body>
+</html>

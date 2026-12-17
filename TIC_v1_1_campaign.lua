@@ -962,7 +962,7 @@ function GLSCO_COMBATANT:New(group)
 		    return false
 		 end
 		 
-		 if combatant.roe == GLSCO_COMBATANT.ROE.KILL then
+		 if combatant.roe == GLSCO_COMBATANT.ROE.KILL and not GLSCO.NoMoveKill then
 		    -- A combatants FSM has a state for opening fire, but this state can
 		    -- only be entered when the unit is no longer on the move.  Normally this is fine,
 		    -- however, if the ROE is kill, then combatants won't shoot anything while on the move.
@@ -1946,15 +1946,26 @@ function GLSCO_COMBATANT:kill()
       -- We are allowing AI to target enemy units
       return
    end
+
+   if #self.targets == 0 then
+      return
+   end
+
+   -- CAMPAIGN PATCH (f): Stormtrooper paced combat — mix suppression volleys with short temporary decloak windows
+   if GLSCO.StormTrooperAI and not GLSCO.DisableCloaking then
+      local killChance = GLSCO.StormTrooperKillChance or 0.22
+      local decloakSecs = GLSCO.StormTrooperDecloakSecs or 10
+      if math.random() > killChance then
+         return self:simulate()
+      end
+      self.group:OptionROEOpenFire()
+      return self:decloakRandomTarget(1.0, decloakSecs)
+   end
    
    -- ROE MUST be set to OpenFire.  For whatever reason, setting to WeaponFree does NOT WORK!!!
    --self.group:ClearTasks()
    --self.group:OptionROEOpenFireWeaponFree()
    self.group:OptionROEOpenFire()
-   
-   if #self.targets == 0 then
-      return
-   end
 
    local target = self:decloakRandomTarget(1.0)
    return target
@@ -1980,7 +1991,7 @@ function GLSCO_COMBATANT:selectRandomTarget()
 
 end
 
-function GLSCO_COMBATANT:decloakRandomTarget(chance)
+function GLSCO_COMBATANT:decloakRandomTarget(chance, durationSecs)
 
    chance = chance or 1.0
 
@@ -1991,6 +2002,17 @@ function GLSCO_COMBATANT:decloakRandomTarget(chance)
       target = self:selectRandomTarget()
       if target ~= nil then
          target:decloak()
+         if durationSecs and durationSecs > 0 and not GLSCO.DisableCloaking then
+            local stamp = GLSCO_SCHEDULER.getSecondsFromMissionStart()
+            target.visibleWindow.decloakStart = nil
+            target.visibleWindow.decloakEnd = stamp + durationSecs
+            TIMER:New(function()
+               if target:IsAlive() and target.visibleWindow.decloakEnd and GLSCO_SCHEDULER.getSecondsFromMissionStart() >= target.visibleWindow.decloakEnd then
+                  target.visibleWindow.decloakEnd = nil
+                  target:cloak()
+               end
+            end):Start(durationSecs)
+         end
       end
    end
    
@@ -3789,8 +3811,8 @@ function GLSCO_FORMATION:MoveToCustomWP(coord, hdg, scale, options)
    -- values of current current waypoint we are about to move away from.
    hdg = hdg or curWp:GetHeading()
    scale = scale or curWp:GetScale()
-   local useRoads = options:ShouldUseRoads() or curWp:GetOptions():ShouldUseRoads()
-   local shift = options:ShouldShift() or curWp:GetOptions():ShouldShift()
+   local useRoads = (options:ShouldUseRoads() ~= nil) and options:ShouldUseRoads() or curWp:GetOptions():ShouldUseRoads()
+   local shift = (options:ShouldShift() ~= nil) and options:ShouldShift() or curWp:GetOptions():ShouldShift()
    local deploy = options:GetDeployment()
    local speed = options:GetSpeedKMH() or curWp:GetOptions():GetSpeedKMH()
    local roe = options:GetROE() or curWp:GetOptions():GetROE()
@@ -3959,7 +3981,7 @@ end
 
 function GLSCO_SPOTTER:StopSpotting()
 
-   if timer ~= nil then
+   if self.timer ~= nil then
       self.timer:Stop(1)
       self.timer = nil
    end
@@ -3968,14 +3990,15 @@ end
 
 function GLSCO_SPOTTER:poll()
 
-   env.info("GLSCO_SPOTTER: polling...")
-
-   if not self.group:IsAlive() then
+   if not self.group or not self.group:IsAlive() then
       self:StopSpotting()
       return
    end
    
    local coord = self.group:GetCoordinate()
+   if not coord then
+      return
+   end
    local formations = self.battle:GetFormations()
    
    for _, formation in ipairs(formations) do
@@ -3997,13 +4020,13 @@ function GLSCO_SPOTTER:pollCombatants(coord, formation)
       
    for _, combatant in ipairs(combatants) do
       -- See if combatant in range of spotter
-      if combatant:IsAlive() and coord:Get2DDistance(combatant:GetCoordinate()) <= self.radiusMeters then
+      local cCoord = combatant:IsAlive() and combatant:GetCoordinate() or nil
+      if cCoord and coord:Get2DDistance(cCoord) <= self.radiusMeters then
          
          local diceRoll = 1.0 - math.random()
-         if self.chance >= diceRoll and coord:IsLOS(combatant:GetCoordinate()) then
+         if self.chance >= diceRoll and coord:IsLOS(cCoord) then
             local delay = math.random(1, 15)
             combatant:Decloak(delay, self.durationSecs)
-            env.info("GLSCO_SPOTTER: decloaking name="..combatant:GetName())
          end
       end
    end
