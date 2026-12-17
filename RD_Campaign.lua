@@ -12,21 +12,21 @@ RD = RD or {}
 RD.CONFIG = {
   -- Debug & Visuals
   DEBUG                  = true,  -- enables F10 debug menu & diagnostics
-  DRAW_BASE_CIRCLES      = true,  -- keep OPSZONE base circles visible on F10 map
-  DRAW_CITY_CIRCLES      = true,  -- draw circles around boundCities on F10 map
-  DRAW_NODE_CONNECTIONS  = true,  -- draw Retribution-style neighbor connection lines
-  DRAW_NAVMESH           = true,  -- draw dynamic SAM-coverage navmesh & threat rings on F10 map
+  DRAW_BASE_CIRCLES      = false, -- keep OPSZONE base circles visible on F10 map (toggleable via F10 debug menu)
+  DRAW_CITY_CIRCLES      = false, -- draw circles around boundCities on F10 map
+  DRAW_NODE_CONNECTIONS  = false, -- draw Retribution-style neighbor connection lines
+  DRAW_NAVMESH           = false, -- draw dynamic SAM-coverage navmesh & threat rings on F10 map
   NAVMESH_STEP_M         = 30000, -- 30 km navmesh grid spacing
   NAVMESH_SAM_RADII_M    = {
     [coalition.side.BLUE] = { [1] = 15000, [2] = 45000, [3] = 75000 }, -- NASAMS / MIM-23 Hawk / MIM-104 Patriot
     [coalition.side.RED]  = { [1] = 21000, [2] = 49000, [3] = 72000 }, -- SA-6 Kub / SA-11 Buk / S-300PS
   },
-  DRAW_MAP_LABELS        = true,  -- enable F10 textToAll boxes
-  DRAW_BORDER_ZONES      = true,  -- enable polygon border/conflict/playarea drawings
-  DRAW_TACTICAL_OVERVIEW = true,  -- enable CHIEF tactical overview drawings
-  DRAW_TIC_FORMATIONS    = true,  -- enable GLSCO TIC formation drawings
-  DRAW_RAAS_GRID         = true,  -- enable RAAS 6x5 tactical grid & chain drawings on F10 map
-  MARK_OPSZONES          = true,  -- enable OPSZONE F10 marker pins
+  DRAW_MAP_LABELS        = false, -- enable F10 textToAll boxes
+  DRAW_BORDER_ZONES      = false, -- enable polygon border/conflict/playarea drawings
+  DRAW_TACTICAL_OVERVIEW = false, -- enable CHIEF tactical overview drawings
+  DRAW_TIC_FORMATIONS    = false, -- enable GLSCO TIC formation drawings
+  DRAW_RAAS_GRID         = false, -- enable RAAS 6x5 tactical grid & chain drawings on F10 map
+  MARK_OPSZONES          = false, -- enable OPSZONE F10 marker pins
   PLAYER_F10_OVERLAY_ENABLED = true, -- coalition-scoped Fog-of-War player overlay (status rings, logistics flow, FoW RAAS)
   -- Mission & Paths
   MISSION_NAME           = "RealismoDinamico1_0",
@@ -81,10 +81,13 @@ RD.CONFIG = {
       { role = "CAS",    count = 4, grouping = 2 },
     },
     ["Krasnodar-Center"] = {
-      { role = "CAP",    count = 6, grouping = 2 },
-      { role = "STRIKE", count = 6, grouping = 2 },
-      { role = "SEAD",   count = 4, grouping = 2 },
-      { role = "HELO",   count = 4, grouping = 1 },
+      { role = "CAP",           count = 6, grouping = 2 },
+      { role = "STRIKE",        count = 6, grouping = 2 },
+      { role = "SEAD",          count = 4, grouping = 2 },
+      { role = "HELO",          count = 4, grouping = 1 },
+      { role = "AWACS",         count = 2, grouping = 1 },
+      { role = "TANKER_BASKET", count = 2, grouping = 1 },
+      { role = "TANKER_BOOM",   count = 2, grouping = 1 },
     },
     ["Maykop-Khanskaya"] = {
       { role = "CAP",    count = 6, grouping = 2 },
@@ -94,11 +97,14 @@ RD.CONFIG = {
       { role = "HELO",   count = 6, grouping = 1 },
     },
     ["Mozdok"]           = {
-      { role = "CAP",    count = 8, grouping = 2 },
-      { role = "SEAD",   count = 6, grouping = 2 },
-      { role = "STRIKE", count = 6, grouping = 2 },
-      { role = "CAS",    count = 4, grouping = 2 },
-      { role = "HELO",   count = 4, grouping = 1 },
+      { role = "CAP",           count = 8, grouping = 2 },
+      { role = "SEAD",          count = 6, grouping = 2 },
+      { role = "STRIKE",        count = 6, grouping = 2 },
+      { role = "CAS",           count = 4, grouping = 2 },
+      { role = "HELO",          count = 4, grouping = 1 },
+      { role = "AWACS",         count = 2, grouping = 1 },
+      { role = "TANKER_BASKET", count = 2, grouping = 1 },
+      { role = "TANKER_BOOM",   count = 2, grouping = 1 },
     },
     -- Frontline & BLUE South Hubs
     ["Sochi-Adler"]      = {
@@ -121,17 +127,23 @@ RD.CONFIG = {
       { role = "HELO",   count = 6, grouping = 1 },
     },
     ["Kutaisi"]          = {
-      { role = "CAP",    count = 6, grouping = 2 },
-      { role = "STRIKE", count = 6, grouping = 2 },
-      { role = "SEAD",   count = 4, grouping = 2 },
-      { role = "CAS",    count = 4, grouping = 2 },
-      { role = "HELO",   count = 4, grouping = 1 },
+      { role = "CAP",           count = 6, grouping = 2 },
+      { role = "STRIKE",        count = 6, grouping = 2 },
+      { role = "SEAD",          count = 4, grouping = 2 },
+      { role = "CAS",           count = 4, grouping = 2 },
+      { role = "HELO",          count = 4, grouping = 1 },
+      { role = "AWACS",         count = 2, grouping = 1 },
+      { role = "TANKER_BASKET", count = 2, grouping = 1 },
+      { role = "TANKER_BOOM",   count = 2, grouping = 1 },
     },
     ["Vaziani"]          = {
-      { role = "CAP",    count = 8, grouping = 2 },
-      { role = "STRIKE", count = 6, grouping = 2 },
-      { role = "SEAD",   count = 6, grouping = 2 },
-      { role = "HELO",   count = 4, grouping = 1 },
+      { role = "CAP",           count = 8, grouping = 2 },
+      { role = "STRIKE",        count = 6, grouping = 2 },
+      { role = "SEAD",          count = 6, grouping = 2 },
+      { role = "HELO",          count = 4, grouping = 1 },
+      { role = "AWACS",         count = 2, grouping = 1 },
+      { role = "TANKER_BASKET", count = 2, grouping = 1 },
+      { role = "TANKER_BOOM",   count = 2, grouping = 1 },
     },
   },
 
@@ -161,7 +173,7 @@ RD.CONFIG = {
   RAAS_TICKET_IFT_LOSS   = 5,     -- tickets transferred from loser to killer on IFT squad destruction
   RAAS_TICKET_CAP_NEUT   = 5,     -- tickets transferred to capturer on neutral node capture
   RAAS_TICKET_CAP_ENEMY  = 15,    -- tickets transferred from previous owner to capturer on enemy node capture
-  RAAS_TICKET_BLEED_RATE = 0.5,   -- tickets/min transferred per intermediate node advantage (0 = disable)
+  RAAS_TICKET_BLEED_RATE = 2,     -- base tickets/min for +1 intermediate node advantage; doubles per extra node (2, 4, 8, 16)
   TIC_ADVANCE_MIN_SEC    = 300,   -- 5 min min interval before advancing TIC formations
   TIC_ADVANCE_MAX_SEC    = 600,   -- 10 min max interval before advancing TIC formations
   TIC_ADVANCE_MIN_M      = 100,   -- min forward step (m) to clear cover/structures
@@ -287,6 +299,40 @@ RD.CONFIG = {
   AIRBASE_PARKED_MAX_PER_BASE     = 8,     -- visual cap per airbase to protect FPS and apron space
   AIRBASE_PARKED_RESERVE_SPOTS    = 4,     -- always keep N closest-to-runway spots free for AI hot launches
   AIRBASE_PARKED_CLIENT_BUFFER_M  = 45,    -- strict exclusion radius (m) around every Client/Player slot
+
+  -- Support Air (Per-side AWACS + Shared Basket & Boom Tankers)
+  SUPPORT_ORBITS_ENABLED  = true,
+  AWACS_ALT_FT            = 25000,
+  AWACS_SPEED_KT          = 350,
+  AWACS_LEG_NM            = 35,
+  TANKER_BASKET_ALT_FT    = 16000,
+  TANKER_BASKET_SPEED_KT  = 280,
+  TANKER_BOOM_ALT_FT      = 20000,
+  TANKER_BOOM_SPEED_KT    = 320,
+  TANKER_LEG_NM           = 30,
+  SUPPORT_RADIO_TACAN = {
+    [coalition.side.BLUE] = {
+      AWACS         = { freq = 255, mod = 0 },
+      TANKER_BASKET = { freq = 251, mod = 0, tacan = 41, mode = "Y", call = "TKB" },
+      TANKER_BOOM   = { freq = 252, mod = 0, tacan = 42, mode = "Y", call = "TKM" },
+    },
+    [coalition.side.RED] = {
+      AWACS         = { freq = 256, mod = 0 },
+      TANKER_BASKET = { freq = 253, mod = 0, tacan = 43, mode = "Y", call = "TKB" },
+      TANKER_BOOM   = { freq = 254, mod = 0, tacan = 44, mode = "Y", call = "TKM" },
+    },
+  },
+
+  -- Dynamic Carrier Groups (shared "CARRIER GROUP" template spawned for BLUE & RED)
+  CARRIERS_ENABLED           = true,
+  CARRIER_TEMPLATE           = "CARRIER GROUP",
+  CARRIER_OFFSHORE_M         = 45000, -- 45 km offshore into Black Sea
+  CARRIER_SIDE_BIAS_M        = 30000, -- BLUE south / RED north-northwest offset
+  CARRIER_MIN_SEPARATION_M   = 65000, -- minimum separation between BLUE and RED carriers
+  CARRIER_SAM_BUFFER_M       = 15000, -- extra safety margin beyond enemy SAM WEZ
+  CARRIER_PATROL_LEG_M       = 28000, -- ~15 NM back-and-forth naval patrol
+  CARRIER_SPEED_KTS          = 18,
+  CARRIER_RELOCATE_THRESHOLD_M = 20000, -- only re-route when optimal station shifts > 20 km
 
   -- WS4: Economy Pacing, Mode Rules, Build Queue, Sinks & Physical Supply
   SAM_MODE_MAX_LEVEL          = { Normal = 3, Supply = 2, Export = 2, Override = 3 }, -- AFDP 3-27: rear Export bases retain IAMD (up to MSAM)
@@ -419,8 +465,14 @@ RD.Templates = {
   helo       = { [coalition.side.BLUE] = nil, [coalition.side.RED] = nil },
   heloAttack = { [coalition.side.BLUE] = nil, [coalition.side.RED] = nil },
   sead       = { [coalition.side.BLUE] = nil, [coalition.side.RED] = nil },
-  strike   = { [coalition.side.BLUE] = nil, [coalition.side.RED] = nil },
-  cas      = { [coalition.side.BLUE] = nil, [coalition.side.RED] = nil },
+  strike     = { [coalition.side.BLUE] = nil, [coalition.side.RED] = nil },
+  cas        = { [coalition.side.BLUE] = nil, [coalition.side.RED] = nil },
+  awacs      = { [coalition.side.BLUE] = nil, [coalition.side.RED] = nil },
+  tankerBasket = nil, -- shared between BLUE and RED ("BASKET TANEKER" / "BASKET TANKER")
+  tankerBoom   = nil, -- shared between BLUE and RED ("BOOM TANKER")
+  carrierGroup = nil, -- fallback shared ("CARRIER GROUP")
+  carrierGroups = { [coalition.side.BLUE] = nil, [coalition.side.RED] = nil }, -- per-side ("CARRIER GROUP" / "RED CARRIER GROUP")
+  carrierAir    = { CAP = nil, CAS = nil, SEAD = nil, STRIKE = nil }, -- shared F/A-18C carrier squadrons
   ifv      = { [coalition.side.BLUE] = nil, [coalition.side.RED] = nil },
   ift      = { [coalition.side.BLUE] = nil, [coalition.side.RED] = nil },
   arty     = { [coalition.side.BLUE] = nil, [coalition.side.RED] = nil },
@@ -442,7 +494,7 @@ local function parseTemplate(name)
   end
   local t = rest:upper():match("^(%a+)")
   if t == "CONVOY" or t == "CAP" or t == "HELOTRANSPORT" or t == "HELOATTACK" or t == "IFV" or t == "IFT" or t == "ARTY"
-     or t == "SEAD" or t == "STRIKE" or t == "CAS"
+     or t == "SEAD" or t == "STRIKE" or t == "CAS" or t == "AWACS"
      or t == "SSAM" or t == "MSAM" or t == "LSAM" then
     return { side = side, type = t, name = rest }
   end
@@ -469,6 +521,8 @@ function RD.ScanTemplates()
         RD.Templates.strike[sideId] = RD.Templates.strike[sideId] or gname
       elseif parsed.type == "CAS" then
         RD.Templates.cas[sideId] = RD.Templates.cas[sideId] or gname
+      elseif parsed.type == "AWACS" then
+        RD.Templates.awacs[sideId] = RD.Templates.awacs[sideId] or gname
       elseif parsed.type == "IFV" then
         RD.Templates.ifv[sideId] = RD.Templates.ifv[sideId] or gname
       elseif parsed.type == "IFT" then
@@ -494,6 +548,26 @@ function RD.ScanTemplates()
           x      = x,
           y      = y,
         })
+      end
+    else
+      local gl = gname:lower():match("^%s*(.-)%s*$")
+      if gl:find("basket", 1, true) and gl:find("tan", 1, true) then
+        RD.Templates.tankerBasket = RD.Templates.tankerBasket or gname
+      elseif gl:find("boom", 1, true) and gl:find("tan", 1, true) then
+        RD.Templates.tankerBoom = RD.Templates.tankerBoom or gname
+      elseif gl == "red carrier group" then
+        RD.Templates.carrierGroups[coalition.side.RED] = RD.Templates.carrierGroups[coalition.side.RED] or gname
+      elseif gl == (RD.CONFIG.CARRIER_TEMPLATE or "CARRIER GROUP"):lower() or gl == "carrier group" then
+        RD.Templates.carrierGroup = RD.Templates.carrierGroup or gname
+        RD.Templates.carrierGroups[coalition.side.BLUE] = RD.Templates.carrierGroups[coalition.side.BLUE] or gname
+      elseif gl:find("carrier", 1, true) and (gl:find("aa", 1, true) or gl:find("cap", 1, true)) then
+        RD.Templates.carrierAir.CAP = RD.Templates.carrierAir.CAP or gname
+      elseif gl:find("carrier", 1, true) and gl:find("cas", 1, true) then
+        RD.Templates.carrierAir.CAS = RD.Templates.carrierAir.CAS or gname
+      elseif gl:find("carrier", 1, true) and gl:find("sead", 1, true) then
+        RD.Templates.carrierAir.SEAD = RD.Templates.carrierAir.SEAD or gname
+      elseif gl:find("carrier", 1, true) and gl:find("strike", 1, true) then
+        RD.Templates.carrierAir.STRIKE = RD.Templates.carrierAir.STRIKE or gname
       end
     end
   end
@@ -579,6 +653,17 @@ function RD.ScanTemplates()
     tostring(RD.Templates.sam[coalition.side.RED][1]),
     tostring(RD.Templates.sam[coalition.side.RED][2]),
     tostring(RD.Templates.sam[coalition.side.RED][3]))
+  logInfo("Resolved Support Air: B_AWACS=%s R_AWACS=%s TKR_BASKET=%s TKR_BOOM=%s B_CARRIER=%s R_CARRIER=%s CARRIER_AIR=[CAP=%s, CAS=%s, SEAD=%s, STRIKE=%s]",
+    tostring(RD.Templates.awacs[coalition.side.BLUE]),
+    tostring(RD.Templates.awacs[coalition.side.RED]),
+    tostring(RD.Templates.tankerBasket),
+    tostring(RD.Templates.tankerBoom),
+    tostring(RD.Templates.carrierGroups[coalition.side.BLUE] or RD.Templates.carrierGroup),
+    tostring(RD.Templates.carrierGroups[coalition.side.RED] or RD.Templates.carrierGroup),
+    tostring(RD.Templates.carrierAir.CAP),
+    tostring(RD.Templates.carrierAir.CAS),
+    tostring(RD.Templates.carrierAir.SEAD),
+    tostring(RD.Templates.carrierAir.STRIKE))
 end
 
 -- ============================================================================
@@ -2048,22 +2133,82 @@ function RD.DeployZoneSAM(z, level)
 end
 
 local BASE_STATICS_BY_HOP = {
-  [0] = { BASEPAD = true, BASEWAREHOUSE = true, BASECOMMS = true, BASEBARRACKS = true },
-  [1] = { BASEPAD = true, BASEWAREHOUSE = true, BASECOMMS = true },
-  [2] = { BASEPAD = true, BASEWAREHOUSE = true },
+  [0] = { BASEPAD_1 = true, BASEPAD_2 = true, BASEPAD_3 = true, BASEWAREHOUSE = true, BASECOMMS = true, BASEBARRACKS = true },
+  [1] = { BASEPAD_1 = true, BASEPAD_2 = true, BASEPAD_3 = true, BASEWAREHOUSE = true, BASECOMMS = true },
+  [2] = { BASEWAREHOUSE = true },
 }
 
+local BASEPAD_INDEX = { BASEPAD_1 = 1, BASEPAD_2 = 2, BASEPAD_3 = 3 }
+local BASEPAD_OFFSETS = {
+  BASEPAD_1 = { dist = 95, hdg = 60  },
+  BASEPAD_2 = { dist = 95, hdg = 180 },
+  BASEPAD_3 = { dist = 95, hdg = 300 },
+}
+
+local function isClearOfExistingStatics(z, cand, minSepM)
+  for _, st in pairs(z.baseStatics or {}) do
+    if st and st.IsAlive and st:IsAlive() then
+      local c = st.GetCoordinate and st:GetCoordinate()
+      if c and cand:Get2DDistance(c) < minSepM then
+        return false
+      end
+    end
+  end
+  return true
+end
+
 local function findSafeBaseStaticCoord(z, key)
-  local off = (RD.CONFIG.BASE_STATIC_OFFSETS and RD.CONFIG.BASE_STATIC_OFFSETS[key]) or { dist = 80, hdg = 0 }
+  local off = BASEPAD_OFFSETS[key]
+    or (RD.CONFIG.BASE_STATIC_OFFSETS and RD.CONFIG.BASE_STATIC_OFFSETS[key])
+    or { dist = 80, hdg = 0 }
   local cand0 = z.coord:Translate(off.dist, off.hdg)
-  if isSafeSAMSite(cand0, true, 30) then return cand0 end
-  for _, dist in ipairs({ 65, 95, 130, 175 }) do
+  local minSep = BASEPAD_INDEX[key] and 65 or 40
+  if isSafeSAMSite(cand0, true, 30) and isClearOfExistingStatics(z, cand0, minSep) then
+    return cand0
+  end
+  local radii = BASEPAD_INDEX[key] and { 95, 145, 210, 300, 420, 550 } or { 65, 95, 130, 175, 250 }
+  for _, dist in ipairs(radii) do
     for deg = 0, 315, 45 do
       local c = z.coord:Translate(dist, (off.hdg + deg) % 360)
-      if isSafeSAMSite(c, true, 30) then return c end
+      if isSafeSAMSite(c, true, 30) and isClearOfExistingStatics(z, c, minSep) then
+        return c
+      end
     end
   end
   return cand0
+end
+
+local function spawnDynamicFARP(tplName, countryId, coord, headingDeg, alias, callsignId)
+  local tplEntry = _DATABASE and _DATABASE.Templates and _DATABASE.Templates.Statics and _DATABASE.Templates.Statics[tplName]
+  local srcUnit = tplEntry and tplEntry.UnitTemplate
+  if not (srcUnit and coord) then return nil end
+  local u = {}
+  for k, v in pairs(srcUnit) do
+    u[k] = v
+  end
+  u.x = coord.x
+  u.y = coord.z
+  u.alt = coord.y
+  u.heading = math.rad(headingDeg or 0)
+  u.unitId = nil
+  u.name = alias
+  u.heliport_callsign_id = callsignId or 1
+  u.heliport_frequency = 127.5
+  u.heliport_modulation = 0
+  u.dynamicSpawn = true
+  u.allowHotStart = true
+  local grp = {
+    name = alias,
+    x = u.x,
+    y = u.y,
+    visible = true,
+    hidden = false,
+    units = { [1] = u },
+  }
+  local spawned = coalition.addGroup(countryId, -1, grp)
+  if not spawned then return nil end
+  local st = _DATABASE and _DATABASE.AddStatic and _DATABASE:AddStatic(alias) or nil
+  return st or STATIC:FindByName(alias, false)
 end
 
 function RD.SyncZoneBaseStatics(z)
@@ -2074,6 +2219,8 @@ function RD.SyncZoneBaseStatics(z)
       pcall(function() st:Destroy() end)
       z.baseStatics[k] = nil
     end
+    z.basePadCoord = nil
+    z.basePadCoords = nil
     return
   end
 
@@ -2090,29 +2237,49 @@ function RD.SyncZoneBaseStatics(z)
     end
   end
 
+  z.basePadCoords = {}
   for k, _ in pairs(desired) do
-    -- Skip spawning an extra BASEPAD on AIRBASE/FARP zones (they already have native runways/FARP pads)
-    if k == "BASEPAD" and (z.kind == "AIRBASE" or z.kind == "FARP") then
+    local padIdx = BASEPAD_INDEX[k]
+    -- Skip spawning extra BASEPADs on AIRBASE/FARP zones (they already have native runways/FARP pads)
+    if padIdx and (z.kind == "AIRBASE" or z.kind == "FARP") then
       -- no-op
-    elseif not z.baseStatics[k] then
-      local tpl = RD.Templates.baseStatics and RD.Templates.baseStatics[k]
-      if tpl then
-        local pos = findSafeBaseStaticCoord(z, k)
-        local alias = string.format("%s_E%d_%s", z.name, z.epoch or 0, k)
-        local sp = SPAWNSTATIC:NewFromStatic(tpl, sideCfg.country)
-        sp.CoalitionID = z.owner
-        if k == "BASEPAD" and sp.InitFARP then
-          sp:InitFARP(nil, nil, nil, true, true)
+    else
+      local tplKey = padIdx and "BASEPAD" or k
+      if not z.baseStatics[k] then
+        local tpl = RD.Templates.baseStatics and RD.Templates.baseStatics[tplKey]
+        if tpl then
+          local pos = findSafeBaseStaticCoord(z, k)
+          local alias = string.format("%s_E%d_%s", z.name, z.epoch or 0, k)
+          local okSpawn, st
+          if padIdx then
+            okSpawn, st = pcall(spawnDynamicFARP, tpl, sideCfg.country, pos, 0, alias, padIdx)
+          else
+            local sp = SPAWNSTATIC:NewFromStatic(tpl, sideCfg.country)
+            sp.CoalitionID = z.owner
+            okSpawn, st = pcall(function() return sp:SpawnFromCoordinate(pos, 0, alias) end)
+          end
+          if okSpawn and st then
+            z.baseStatics[k] = st
+            if padIdx then
+              table.insert(z.basePadCoords, pos)
+              z.basePadCoord = z.basePadCoord or pos
+              logInfo("Spawned %s at %s (%.0f, %.0f)", tostring(k), tostring(z.name), pos.x, pos.z)
+            end
+          else
+            logWarn("SyncZoneBaseStatics failed for %s (%s): %s", tostring(z.name), tostring(k), tostring(st))
+          end
         end
-        local okSpawn, st = pcall(function() return sp:SpawnFromCoordinate(pos, 0, alias) end)
-        if okSpawn and st then
-          z.baseStatics[k] = st
-          if k == "BASEPAD" then z.basePadCoord = pos end
-        else
-          logWarn("SyncZoneBaseStatics failed for %s (%s): %s", tostring(z.name), tostring(k), tostring(st))
+      elseif padIdx and z.baseStatics[k] and z.baseStatics[k].GetCoordinate then
+        local c = z.baseStatics[k]:GetCoordinate()
+        if c then
+          table.insert(z.basePadCoords, c)
+          z.basePadCoord = z.basePadCoord or c
         end
       end
     end
+  end
+  if #z.basePadCoords == 0 then
+    z.basePadCoord = nil
   end
 end
 
@@ -2627,7 +2794,8 @@ function RD.PopulateAirbaseStatics(z, L, sideId)
     for _, cohort in ipairs(L.cohorts) do
       if spawned >= maxPerBase then break end
       local tplName = cohort.templatename
-      if tplName and (cohort.Ngroups or 0) > 0 then
+      local isSupportAir = (cohort.attribute == GROUP.Attribute.AIR_AWACS or cohort.attribute == GROUP.Attribute.AIR_TANKER)
+      if tplName and (cohort.Ngroups or 0) > 0 and not isSupportAir then
         if RD.SpawnOneParkedStatic(z, tplName) then
           spawned = spawned + 1
           progress = true
@@ -2647,6 +2815,14 @@ function RD.HandOverZone(z, newSide, restoredStock)
   if z.kind == "CITY" then
     z.owner = newSide
     z.epoch = (z.epoch or 0) + 1
+    z._initializedHandover = true
+    syncOpsZoneTimer(z.ops, newSide)
+    if RD.SyncZoneBaseStatics then
+      RD.SyncZoneBaseStatics(z)
+    end
+    if RD.CTLD and RD.CTLD.SyncZoneOwner then
+      RD.CTLD.SyncZoneOwner(z, newSide)
+    end
     return
   end
 
@@ -2797,15 +2973,16 @@ function RD.HandOverZone(z, newSide, restoredStock)
 
   local sideCfg = RD.CONFIG.DEF[newSide]
   local alias = z.name .. "_" .. z.epoch
-  local sp = SPAWNSTATIC:NewFromStatic(whTpl, sideCfg.country)
-  sp.CoalitionID = newSide
-  if z.kind == "FARP" and z.farpStaticTemplate and sp.InitFARP then
-    sp:InitFARP(nil, nil, nil, true, true)
-  end
   local spawnCoord = ((z.kind == "FARP" and z.farpStaticTemplate) or (z.kind == "FOB" and RD.Templates.fobBase)) and z.coord or z.warehouseCoord
   local staticSuffix = (z.kind == "FARP" and z.farpStaticTemplate) and "_FARP"
                        or ((z.kind == "FOB" and RD.Templates.fobBase) and "_FOB" or "_WH")
-  z.warehouseStatic = sp:SpawnFromCoordinate(spawnCoord, 0, alias .. staticSuffix)
+  if z.kind == "FARP" and z.farpStaticTemplate then
+    z.warehouseStatic = spawnDynamicFARP(whTpl, sideCfg.country, spawnCoord, 0, alias .. staticSuffix, 1)
+  else
+    local sp = SPAWNSTATIC:NewFromStatic(whTpl, sideCfg.country)
+    sp.CoalitionID = newSide
+    z.warehouseStatic = sp:SpawnFromCoordinate(spawnCoord, 0, alias .. staticSuffix)
+  end
 
   if not z.warehouseStatic then
     logWarn("Failed to spawn warehouse/FARP static for %s", z.name)
@@ -2872,7 +3049,16 @@ function RD.HandOverZone(z, newSide, restoredStock)
         end
 
         local maxConcurrent = RD.CONFIG.AIRBASE_MAX_CONCURRENT_MISSIONS or 3
-        local onMission = (self.CountAssetsOnMission and self:CountAssetsOnMission()) or 0
+        local onMission = 0
+        if self.cohorts and self.CountAssetsOnMission then
+          for _, coh in ipairs(self.cohorts) do
+            if coh.attribute ~= GROUP.Attribute.AIR_AWACS and coh.attribute ~= GROUP.Attribute.AIR_TANKER then
+              onMission = onMission + (self:CountAssetsOnMission(nil, coh) or 0)
+            end
+          end
+        elseif self.CountAssetsOnMission then
+          onMission = self:CountAssetsOnMission() or 0
+        end
         if onMission >= maxConcurrent then
           if (now - (self._rdLastThrottleLog or 0)) >= 60 then
             self._rdLastThrottleLog = now
@@ -2915,11 +3101,14 @@ function RD.HandOverZone(z, newSide, restoredStock)
     local baseSquadrons = (RD.CONFIG.AIRBASE_SQUADRONS and RD.CONFIG.AIRBASE_SQUADRONS[z.name])
                           or (kindDef and kindDef.squadrons)
     local roleTemplateMap = {
-      CAP    = (RD.Templates.cap and RD.Templates.cap[newSide]) or sideCfg.capTemplate,
-      HELO   = (RD.Templates.helo and RD.Templates.helo[newSide]) or sideCfg.heloTemplate,
-      SEAD   = (RD.Templates.sead and RD.Templates.sead[newSide]) or (newSide == coalition.side.BLUE and "B // SEAD" or "R // SEAD"),
-      STRIKE = (RD.Templates.strike and RD.Templates.strike[newSide]) or (newSide == coalition.side.BLUE and "B // STRIKE" or "R // STRIKE"),
-      CAS    = (RD.Templates.cas and RD.Templates.cas[newSide]) or (newSide == coalition.side.BLUE and "B // CAS" or "R // CAS"),
+      CAP           = (RD.Templates.cap and RD.Templates.cap[newSide]) or sideCfg.capTemplate,
+      HELO          = (RD.Templates.helo and RD.Templates.helo[newSide]) or sideCfg.heloTemplate,
+      SEAD          = (RD.Templates.sead and RD.Templates.sead[newSide]) or (newSide == coalition.side.BLUE and "B // SEAD" or "R // SEAD"),
+      STRIKE        = (RD.Templates.strike and RD.Templates.strike[newSide]) or (newSide == coalition.side.BLUE and "B // STRIKE" or "R // STRIKE"),
+      CAS           = (RD.Templates.cas and RD.Templates.cas[newSide]) or (newSide == coalition.side.BLUE and "B // CAS" or "R // CAS"),
+      AWACS         = RD.Templates.awacs and RD.Templates.awacs[newSide],
+      TANKER_BASKET = RD.Templates.tankerBasket,
+      TANKER_BOOM   = RD.Templates.tankerBoom,
     }
     if baseSquadrons then
       for _, sqDef in ipairs(baseSquadrons) do
@@ -2957,6 +3146,16 @@ function RD.HandOverZone(z, newSide, restoredStock)
             sq:AddMissionCapability({ AUFTRAG.Type.CAS, AUFTRAG.Type.CASENHANCED, AUFTRAG.Type.BAI }, 100)
             L:AddSquadron(sq)
             L:NewPayload(tplName, -1, { AUFTRAG.Type.CAS, AUFTRAG.Type.CASENHANCED, AUFTRAG.Type.BAI }, 100)
+          elseif sqDef.role == "AWACS" then
+            sq:SetAttribute(GROUP.Attribute.AIR_AWACS)
+            sq:AddMissionCapability({ AUFTRAG.Type.AWACS }, 100)
+            sq._rdSupportRole = "AWACS"
+            L:AddSquadron(sq)
+          elseif sqDef.role == "TANKER_BASKET" or sqDef.role == "TANKER_BOOM" then
+            sq:SetAttribute(GROUP.Attribute.AIR_TANKER)
+            sq:AddMissionCapability({ AUFTRAG.Type.TANKER }, 100)
+            sq._rdSupportRole = sqDef.role
+            L:AddSquadron(sq)
           else
             sq:SetAttribute(GROUP.Attribute.AIR_FIGHTER)
             sq:AddMissionCapability({ AUFTRAG.Type.CAP, AUFTRAG.Type.INTERCEPT }, 100)
@@ -2982,10 +3181,25 @@ function RD.HandOverZone(z, newSide, restoredStock)
     -- Populate visible parked squadron statics (strictly excluding Client/Player slots & reserving AI launch pads)
     if RD.CONFIG.AIRBASE_PARKED_STATICS_ENABLED and RD.PopulateAirbaseStatics then
       local zoneRef = z
+      local sideRef = newSide
       function L:OnAfterAssetSpawned(From, Event, To, group, asset, request)
-        local tpl = (asset and asset.templatename) or (asset and asset.cohort and asset.cohort.templatename)
+        local cohort = asset and asset.cohort
+        local tpl = (asset and asset.templatename) or (cohort and cohort.templatename)
         if tpl and RD.DespawnOneParkedStatic then
           pcall(RD.DespawnOneParkedStatic, zoneRef, tpl)
+        end
+        local sRole = cohort and cohort._rdSupportRole
+        local radioCfg = sRole and RD.CONFIG.SUPPORT_RADIO_TACAN and RD.CONFIG.SUPPORT_RADIO_TACAN[sideRef] and RD.CONFIG.SUPPORT_RADIO_TACAN[sideRef][sRole]
+        if group and radioCfg then
+          pcall(function()
+            if radioCfg.freq then group:CommandSetFrequency(radioCfg.freq, radioCfg.mod or 0) end
+            if radioCfg.tacan and group.GetBeacon then
+              local beacon = group:GetBeacon()
+              if beacon and beacon.ActivateTACAN then
+                beacon:ActivateTACAN(radioCfg.tacan, radioCfg.mode or "Y", radioCfg.call or "TKR", true)
+              end
+            end
+          end)
         end
       end
       function L:OnAfterLegionAssetReturned(From, Event, To, Cohort, Asset)
@@ -3006,6 +3220,10 @@ function RD.HandOverZone(z, newSide, restoredStock)
   -- Lazy ground BRIGADE: only instantiate active MOOSE BRIGADE/WAREHOUSE near the front (hop <= 1)
   if (z.hop or 99) < (RD.CONFIG.REAR_HOP_THRESHOLD or 2) then
     RD.EnsureZoneBrigade(z)
+  end
+
+  if RD.CTLD and RD.CTLD.SyncZoneOwner then
+    RD.CTLD.SyncZoneOwner(z, newSide)
   end
 
   logInfo("HandOverZone %s -> %s (epoch=%d, alias=%s, brigadeActive=%s)",
@@ -3373,6 +3591,24 @@ function RD.SaveState(reason)
       end
     end
     data.raasBattles = activeRaas
+
+    if RD.Carriers then
+      local cOut = {}
+      for sideId, cEntry in pairs(RD.Carriers) do
+        local coord = cEntry.stationCoord
+        if cEntry.group and cEntry.group:IsAlive() then
+          coord = cEntry.group:GetCoordinate() or coord
+        end
+        if coord then
+          cOut[sideName(sideId)] = { x = math.floor(coord.x), z = math.floor(coord.z) }
+        end
+      end
+      data.carriers = cOut
+    end
+
+    if RD.CTLD and RD.CTLD.ExportState then
+      data.ctld = RD.CTLD.ExportState()
+    end
 
     -- TacMap live supply convoys & coalition units snapshot (read-only telemetry)
     local activeConvoys = {}
@@ -4113,8 +4349,8 @@ function RD.StartTICRAASBattle(attacker, target, raas, resolveBattle)
             params = {
               route = {
                 points = {
-                  { x = startC.x, y = startC.z, action = "Off Road", type = "Turning Point", speed = spdMs, ETA = 0, ETA_locked = false, speed_locked = false },
-                  { x = coord.x,  y = coord.z,  action = "Off Road", type = "Turning Point", speed = spdMs, ETA = 0, ETA_locked = false, speed_locked = false },
+                  { x = startC.x, y = startC.z, action = "Vee", type = "Turning Point", speed = spdMs, ETA = 0, ETA_locked = false, speed_locked = false },
+                  { x = coord.x,  y = coord.z,  action = "Vee", type = "Turning Point", speed = spdMs, ETA = 0, ETA_locked = false, speed_locked = false },
                 },
               },
             },
@@ -4136,7 +4372,7 @@ function RD.StartTICRAASBattle(attacker, target, raas, resolveBattle)
         end
       end
     end
-    local form = isInfantry and "Off Road" or "Vee"
+    local form = "Vee"
     pcall(function() grp:RouteResume() end)
     -- DelaySeconds=1 is required by DCS/MOOSE so freshly spawned groups do not silently drop their Mission task
     pcall(function() grp:RouteGroundTo(coord, speedKph or ifvSpeedKph, form, 1) end)
@@ -4574,7 +4810,10 @@ function RD.StartTICRAASBattle(attacker, target, raas, resolveBattle)
       end
       local diff = blueNodes - redNodes
       if diff ~= 0 and dtMin > 0 then
-        raas._bleedAccum = (raas._bleedAccum or 0) + (diff * bleedRate * dtMin)
+        local absDiff = math.abs(diff)
+        local sign = (diff > 0) and 1 or -1
+        local ratePerMin = bleedRate * (2 ^ (absDiff - 1))
+        raas._bleedAccum = (raas._bleedAccum or 0) + (sign * ratePerMin * dtMin)
         if raas._bleedAccum >= 1 then
           local whole = math.floor(raas._bleedAccum)
           raas._bleedAccum = raas._bleedAccum - whole
@@ -7217,6 +7456,9 @@ function RD.EconomyTick()
     #RD.SupplyMissions)
 
   RD.OnCampaignEvent("ECONOMY_TICK")
+  if RD.UpdateCarriers then
+    pcall(RD.UpdateCarriers)
+  end
   RD.UpdateMapLabels()
   if (RD.HeartbeatTicks % RD.CONFIG.SAVE_EVERY_N_TICKS) == 0 then
     RD.RequestSave("heartbeat_" .. RD.HeartbeatTicks)
@@ -7427,15 +7669,16 @@ function RD.SetF10DebugDrawings(enabled)
 end
 
 function RD.BuildDebugMenu()
-  local root = MENU_MISSION:New("Campaign Debug")
+  local gmSide = coalition.side.NEUTRAL
+  local root = MENU_COALITION:New(gmSide, "Campaign Debug")
 
-  MENU_MISSION_COMMAND:New("Toggle F10 Debug Drawings (ON/OFF)", root, function()
+  MENU_COALITION_COMMAND:New(gmSide, "Toggle F10 Debug Drawings (ON/OFF)", root, function()
     local cur = (RD._F10DrawingsEnabled ~= nil) and RD._F10DrawingsEnabled
       or (RD.CONFIG.DRAW_NAVMESH or RD.CONFIG.DRAW_BASE_CIRCLES or RD.CONFIG.DRAW_NODE_CONNECTIONS or RD.CONFIG.DRAW_MAP_LABELS)
     RD.SetF10DebugDrawings(not cur)
   end)
 
-  MENU_MISSION_COMMAND:New("Dump Zone State to Log", root, function()
+  MENU_COALITION_COMMAND:New(gmSide, "Dump Zone State to Log", root, function()
     logInfo("=== CAMPAIGN STATE DUMP (t=%ds, ticks=%d) ===", RD.EconomyTime, RD.HeartbeatTicks)
     for _, z in ipairs(RD.ZoneList) do
       logInfo("  %-22s kind=%-7s owner=%-7s state=%-10s hop=%d mode=%-6s sup=%.1f epoch=%d",
@@ -7444,10 +7687,10 @@ function RD.BuildDebugMenu()
     local fCount = GLSCO.battle and #GLSCO.battle:GetFormations() or 0
     local sCount = GLSCO.battle and GLSCO.battle.scheduler and #GLSCO.battle.scheduler.formations or 0
     logInfo("  TIC formations=%d scheduler.formations=%d", fCount, sCount)
-    trigger.action.outText("[CAMPAIGN] Zone dump written to dcs.log (" .. #RD.ZoneList .. " zones)", 8)
+    trigger.action.outTextForCoalition(gmSide, "[CAMPAIGN] Zone dump written to dcs.log (" .. #RD.ZoneList .. " zones)", 8)
   end)
 
-  MENU_MISSION_COMMAND:New("Show Campaign Bonuses & Pool", root, function()
+  MENU_COALITION_COMMAND:New(gmSide, "Show Campaign Bonuses & Pool", root, function()
     RD.RecomputeSideBonuses()
     local msg = {}
     for _, sideId in ipairs({ coalition.side.BLUE, coalition.side.RED }) do
@@ -7465,32 +7708,32 @@ function RD.BuildDebugMenu()
         RD.CONFIG.MAX_ATTACKS_PER_SIDE + b.extraAttacks
       ))
     end
-    trigger.action.outText(table.concat(msg, "\n"), 12)
+    trigger.action.outTextForCoalition(gmSide, table.concat(msg, "\n"), 12)
   end)
 
-  MENU_MISSION_COMMAND:New("Force Economy Tick", root, function()
+  MENU_COALITION_COMMAND:New(gmSide, "Force Economy Tick", root, function()
     RD.EconomyTick()
-    trigger.action.outText("[CAMPAIGN] Economy tick executed.", 5)
+    trigger.action.outTextForCoalition(gmSide, "[CAMPAIGN] Economy tick executed.", 5)
   end)
 
-  MENU_MISSION_COMMAND:New("Save State Now", root, function()
+  MENU_COALITION_COMMAND:New(gmSide, "Save State Now", root, function()
     local ok = RD.SaveState("manual_debug")
-    trigger.action.outText("[CAMPAIGN] Manual save: " .. tostring(ok), 5)
+    trigger.action.outTextForCoalition(gmSide, "[CAMPAIGN] Manual save: " .. tostring(ok), 5)
   end)
 
-  MENU_MISSION_COMMAND:New("Reset Save File (Fresh Start on Next Load)", root, function()
+  MENU_COALITION_COMMAND:New(gmSide, "Reset Save File (Fresh Start on Next Load)", root, function()
     local path = RD.GetSavePath()
     if path and os and os.remove then
       pcall(os.remove, path)
       pcall(os.remove, path .. ".tmp")
       logInfo("Save file deleted by user via F10 menu: %s", path)
-      trigger.action.outText("[CAMPAIGN] Save file deleted. Restart mission for fresh start.", 10)
+      trigger.action.outTextForCoalition(gmSide, "[CAMPAIGN] Save file deleted. Restart mission for fresh start.", 10)
     else
-      trigger.action.outText("[CAMPAIGN] Persistence disabled or os.remove unavailable.", 8)
+      trigger.action.outTextForCoalition(gmSide, "[CAMPAIGN] Persistence disabled or os.remove unavailable.", 8)
     end
   end)
 
-  MENU_MISSION_COMMAND:New("Force Capture First Enemy Zone (Blue)", root, function()
+  MENU_COALITION_COMMAND:New(gmSide, "Force Capture First Enemy Zone (Blue)", root, function()
     for _, z in ipairs(RD.ZoneList) do
       if z.owner ~= coalition.side.BLUE then
         z.ops._allowCampaignCapture = true
@@ -7499,7 +7742,7 @@ function RD.BuildDebugMenu()
         RD.HandOverZone(z, coalition.side.BLUE)
         RD.UpdateFrontlineHops()
         RD.SaveState("debug_force_capture")
-        trigger.action.outText("[CAMPAIGN] Forced BLUE capture of " .. z.name, 8)
+        trigger.action.outTextForCoalition(gmSide, "[CAMPAIGN] Forced BLUE capture of " .. z.name, 8)
         return
       end
     end
@@ -7509,6 +7752,289 @@ end
 -- ============================================================================
 -- 11. BOOTSTRAP
 -- ============================================================================
+function RD.SetupSupportOrbits()
+  if not RD.CONFIG.SUPPORT_ORBITS_ENABLED then return end
+  local preferredHubs = {
+    [coalition.side.BLUE] = { "Kutaisi", "Vaziani", "Senaki-Kolkhi" },
+    [coalition.side.RED]  = { "Krasnodar-Center", "Mozdok", "Anapa-Vityazevo" },
+  }
+  for _, sideId in ipairs({ coalition.side.BLUE, coalition.side.RED }) do
+    local chief = RD.Chiefs and RD.Chiefs[sideId]
+    if chief then
+      local anchorCoord = nil
+      for _, hubName in ipairs(preferredHubs[sideId] or {}) do
+        local z = RD.Zones[hubName]
+        if z and z.owner == sideId and z.coord then
+          anchorCoord = z.coord
+          break
+        end
+      end
+      if not anchorCoord then
+        local bestHop = -1
+        for _, z in ipairs(RD.ZoneList) do
+          if z.kind == "AIRBASE" and z.owner == sideId and z.coord and (z.hop or 0) > bestHop then
+            bestHop = z.hop or 0
+            anchorCoord = z.coord
+          end
+        end
+      end
+      anchorCoord = anchorCoord or (sideId == coalition.side.BLUE and RD.BlueBaseCoord or RD.RedBaseCoord)
+      if anchorCoord then
+        local sTag = sideName(sideId)
+        if RD.Templates.awacs and RD.Templates.awacs[sideId] then
+          local awacsCoord = anchorCoord:Translate(15000, sideId == coalition.side.BLUE and 135 or 315)
+          local awacsZone = ZONE_RADIUS:New("RD_AWACS_" .. sTag, awacsCoord:GetVec2(), 25000)
+          chief:AddAwacsZone(awacsZone, RD.CONFIG.AWACS_ALT_FT or 25000, RD.CONFIG.AWACS_SPEED_KT or 350, 270, RD.CONFIG.AWACS_LEG_NM or 35)
+        end
+        if RD.Templates.tankerBasket then
+          local basketCoord = anchorCoord:Translate(12000, sideId == coalition.side.BLUE and 180 or 0)
+          local basketZone = ZONE_RADIUS:New("RD_TANKER_BASKET_" .. sTag, basketCoord:GetVec2(), 20000)
+          chief:AddTankerZone(basketZone, RD.CONFIG.TANKER_BASKET_ALT_FT or 16000, RD.CONFIG.TANKER_BASKET_SPEED_KT or 280, 270, RD.CONFIG.TANKER_LEG_NM or 30, Unit.RefuelingSystem.PROBE_AND_DROGUE)
+        end
+        if RD.Templates.tankerBoom then
+          local boomCoord = anchorCoord:Translate(18000, sideId == coalition.side.BLUE and 90 or 270)
+          local boomZone = ZONE_RADIUS:New("RD_TANKER_BOOM_" .. sTag, boomCoord:GetVec2(), 20000)
+          chief:AddTankerZone(boomZone, RD.CONFIG.TANKER_BOOM_ALT_FT or 20000, RD.CONFIG.TANKER_BOOM_SPEED_KT or 320, 270, RD.CONFIG.TANKER_LEG_NM or 30, Unit.RefuelingSystem.BOOM_AND_RECEPTACLE)
+        end
+        logInfo("Configured AWACS & Basket/Boom Tanker orbits for %s.", sTag)
+      end
+    end
+  end
+end
+
+RD.Carriers = RD.Carriers or {}
+
+local function isWaterCoord(c)
+  if not c then return false end
+  return land.getSurfaceType({ x = c.x, y = c.z }) == land.SurfaceType.WATER
+end
+
+local function isDeepWaterCoord(c, coastClearM)
+  if not isWaterCoord(c) then return false end
+  local r = coastClearM or 25000
+  for hdg = 0, 315, 45 do
+    if not isWaterCoord(c:Translate(r, hdg)) then
+      return false
+    end
+  end
+  return true
+end
+
+local function isSafeFromEnemySAMs(c, sideId)
+  if not c then return false end
+  local enemy = (sideId == coalition.side.BLUE) and coalition.side.RED or coalition.side.BLUE
+  local samRadii = RD.CONFIG.NAVMESH_SAM_RADII_M and RD.CONFIG.NAVMESH_SAM_RADII_M[enemy]
+  local buf = RD.CONFIG.CARRIER_SAM_BUFFER_M or 15000
+  for _, z in ipairs(RD.ZoneList or {}) do
+    if z.owner == enemy and (z.samLevel or 0) >= 1 and z.coord then
+      local r = (samRadii and samRadii[z.samLevel]) or (z.samLevel == 3 and 75000 or (z.samLevel == 2 and 45000 or 20000))
+      if c:Get2DDistance(z.coord) < (r + buf) then
+        return false
+      end
+    end
+  end
+  return true
+end
+
+local function isOwnSideOfFront(c, sideId)
+  if not (c and RD.BlueBaseCoord and RD.RedBaseCoord) then return true end
+  local ownBase   = (sideId == coalition.side.BLUE) and RD.BlueBaseCoord or RD.RedBaseCoord
+  local enemyBase = (sideId == coalition.side.BLUE) and RD.RedBaseCoord  or RD.BlueBaseCoord
+  return c:Get2DDistance(ownBase) <= c:Get2DDistance(enemyBase)
+end
+
+function RD.ComputeCarrierStation(sideId, otherStation)
+  -- Gather OWN-SIDE frontline anchor (prefer own ASSAULT/THREATENED, then own hop <= 1, fallback own base)
+  local sx, sz, cnt = 0, 0, 0
+  for _, z in ipairs(RD.ZoneList or {}) do
+    if z.owner == sideId and z.coord and (z.state == "ASSAULT" or z.state == "THREATENED") then
+      sx = sx + z.coord.x
+      sz = sz + z.coord.z
+      cnt = cnt + 1
+    end
+  end
+  if cnt == 0 then
+    for _, z in ipairs(RD.ZoneList or {}) do
+      if z.owner == sideId and z.coord and (z.hop or 99) <= 1 then
+        sx = sx + z.coord.x
+        sz = sz + z.coord.z
+        cnt = cnt + 1
+      end
+    end
+  end
+  local anchor
+  if cnt > 0 then
+    anchor = COORDINATE:New(sx / cnt, 0, sz / cnt)
+  else
+    anchor = (sideId == coalition.side.BLUE and RD.BlueBaseCoord or RD.RedBaseCoord)
+  end
+  if not anchor then return nil end
+
+  -- Apply side bias: BLUE southwest (225), RED northwest (305) toward Black Sea
+  local biasDist = RD.CONFIG.CARRIER_SIDE_BIAS_M or 30000
+  local biasHdg  = (sideId == coalition.side.BLUE) and 225 or 305
+  local biasedAnchor = anchor:Translate(biasDist, biasHdg)
+
+  local minOffshore = RD.CONFIG.CARRIER_OFFSHORE_M or 45000
+  local minSep      = RD.CONFIG.CARRIER_MIN_SEPARATION_M or 65000
+  local legM        = RD.CONFIG.CARRIER_PATROL_LEG_M or 28000
+  local coastClear  = RD.CONFIG.CARRIER_COAST_CLEAR_M or 25000
+  local headings    = (sideId == coalition.side.BLUE)
+    and { 245, 225, 270, 205, 290, 190, 310 }
+    or  { 285, 270, 305, 250, 320, 230, 335 }
+
+  local ownBase = (sideId == coalition.side.BLUE) and RD.BlueBaseCoord or RD.RedBaseCoord
+  for _, basePt in ipairs({ biasedAnchor, anchor, ownBase }) do
+    if basePt then
+      for dist = minOffshore, 450000, 20000 do
+        for _, hdg in ipairs(headings) do
+          local cand = basePt:Translate(dist, hdg)
+          local legEnd = cand:Translate(legM, 315)
+          if isDeepWaterCoord(cand, coastClear) and isDeepWaterCoord(legEnd, coastClear)
+             and isOwnSideOfFront(cand, sideId) and isOwnSideOfFront(legEnd, sideId)
+             and isSafeFromEnemySAMs(cand, sideId) and isSafeFromEnemySAMs(legEnd, sideId) then
+            if not otherStation or cand:Get2DDistance(otherStation) >= minSep then
+              return cand
+            end
+          end
+        end
+      end
+    end
+  end
+  logWarn("ComputeCarrierStation(%s) could not find valid deep-water station!", sideName(sideId))
+  return nil
+end
+
+function RD.RouteCarrierPatrol(entry, stationCoord)
+  if not (entry and entry.group and entry.group:IsAlive() and stationCoord) then return end
+  local legM = RD.CONFIG.CARRIER_PATROL_LEG_M or 28000
+  local spdKts = RD.CONFIG.CARRIER_SPEED_KTS or 18
+  local spdMs = UTILS.KnotsToMps(spdKts)
+  local wp2Coord = stationCoord:Translate(legM, 315)
+  if not isDeepWaterCoord(wp2Coord, RD.CONFIG.CARRIER_COAST_CLEAR_M or 25000) then
+    wp2Coord = stationCoord:Translate(legM, 270)
+  end
+  if not isDeepWaterCoord(wp2Coord, RD.CONFIG.CARRIER_COAST_CLEAR_M or 25000) then
+    wp2Coord = stationCoord
+  end
+  local wp1 = stationCoord:WaypointNaval(spdMs)
+  local wp2 = wp2Coord:WaypointNaval(spdMs)
+  wp2.task = {
+    id = "ComboTask",
+    params = {
+      tasks = {
+        { id = "SwitchWaypoint", params = { fromWaypointIndex = 2, goToWaypointIndex = 1 } },
+      },
+    },
+  }
+  pcall(function()
+    entry.group:Route({ wp1, wp2 }, 1)
+  end)
+  entry.stationCoord = stationCoord
+end
+
+function RD.UpdateCarriers(savedCarriers)
+  if not RD.CONFIG.CARRIERS_ENABLED then return end
+  if not (RD.Templates.carrierGroup or (RD.Templates.carrierGroups and (RD.Templates.carrierGroups[coalition.side.BLUE] or RD.Templates.carrierGroups[coalition.side.RED]))) then
+    return
+  end
+
+  local relocThresh = RD.CONFIG.CARRIER_RELOCATE_THRESHOLD_M or 20000
+  local otherStation = nil
+
+  for _, sideId in ipairs({ coalition.side.BLUE, coalition.side.RED }) do
+    local sTag = sideName(sideId)
+    local tplName = (RD.Templates.carrierGroups and RD.Templates.carrierGroups[sideId]) or RD.Templates.carrierGroup
+    local station = tplName and RD.ComputeCarrierStation(sideId, otherStation)
+    local entry = RD.Carriers[sideId]
+
+    if not entry and station then
+      local liveGrp = GROUP:FindByName(tplName)
+      local isLiveME = liveGrp and liveGrp:IsAlive()
+      local grp = liveGrp
+      local spawnCoord = station
+      local alias = "RD_CARRIER_" .. sTag
+
+      if not isLiveME then
+        if savedCarriers and savedCarriers[sTag] and savedCarriers[sTag].x and savedCarriers[sTag].z then
+          local sc = COORDINATE:New(savedCarriers[sTag].x, 0, savedCarriers[sTag].z)
+          if isDeepWaterCoord(sc, RD.CONFIG.CARRIER_COAST_CLEAR_M or 25000) and isOwnSideOfFront(sc, sideId) and isSafeFromEnemySAMs(sc, sideId) then
+            spawnCoord = sc
+          end
+        end
+        local countryId = (sideId == coalition.side.BLUE) and country.id.USA or country.id.RUSSIA
+        local spawner = SPAWN:NewWithAlias(tplName, alias):InitCountry(countryId)
+        grp = spawner:SpawnFromCoordinate(spawnCoord)
+      else
+        spawnCoord = liveGrp:GetCoordinate() or station
+      end
+
+      if grp then
+        entry = { side = sideId, group = grp, stationCoord = spawnCoord, isLiveME = isLiveME }
+        RD.Carriers[sideId] = entry
+        if not isLiveME then
+          RD.RouteCarrierPatrol(entry, station)
+        end
+
+        -- Attach AIRWING to the actual aircraft carrier unit (not escort frigate)
+        local cvUnit = nil
+        for _, u in ipairs(grp:GetUnits() or {}) do
+          local tname = (u.GetTypeName and u:GetTypeName() or ""):upper()
+          if tname:find("CVN", 1, true) or tname:find("STENNIS", 1, true) or tname:find("KUZNETSOV", 1, true) or tname:find("TARAWA", 1, true) then
+            cvUnit = u
+            break
+          end
+        end
+        cvUnit = cvUnit or grp:GetUnit(1)
+        local chief = RD.Chiefs and RD.Chiefs[sideId]
+        if cvUnit and chief then
+          local okAw, aw = pcall(function()
+            return AIRWING:New(cvUnit:GetName(), "AIRWING_CARRIER_" .. sTag)
+          end)
+          if okAw and aw then
+            local sideCfg = RD.CONFIG.DEF and RD.CONFIG.DEF[sideId]
+            local cAir = RD.Templates.carrierAir or {}
+            local carrierRoles = {
+              { role = "CAP",    tpl = cAir.CAP    or RD.Templates.cap[sideId] or (sideCfg and sideCfg.capTemplate), isDeck = (cAir.CAP ~= nil),    attr = GROUP.Attribute.AIR_FIGHTER, caps = { AUFTRAG.Type.CAP, AUFTRAG.Type.INTERCEPT }, cnt = 4 },
+              { role = "SEAD",   tpl = cAir.SEAD   or RD.Templates.sead[sideId],                                       isDeck = (cAir.SEAD ~= nil),   attr = GROUP.Attribute.AIR_ATTACK,  caps = { AUFTRAG.Type.SEAD },   cnt = 2 },
+              { role = "STRIKE", tpl = cAir.STRIKE or RD.Templates.strike[sideId],                                     isDeck = (cAir.STRIKE ~= nil), attr = GROUP.Attribute.AIR_ATTACK,  caps = { AUFTRAG.Type.STRIKE, AUFTRAG.Type.BOMBING }, cnt = 2 },
+              { role = "CAS",    tpl = cAir.CAS    or RD.Templates.cas[sideId],                                        isDeck = (cAir.CAS ~= nil),    attr = GROUP.Attribute.AIR_ATTACK,  caps = { AUFTRAG.Type.CAS, AUFTRAG.Type.CASENHANCED }, cnt = 2 },
+            }
+            for _, cr in ipairs(carrierRoles) do
+              if cr.tpl and _DATABASE and _DATABASE.Templates and _DATABASE.Templates.Groups and _DATABASE.Templates.Groups[cr.tpl] then
+                local sq = SQUADRON:New(cr.tpl, cr.cnt, alias .. "_" .. cr.role)
+                sq:SetGrouping(1)
+                if cr.isDeck then
+                  sq:SetTakeoffType("Hot")
+                else
+                  sq:SetTakeoffAir()
+                end
+                sq:SetDespawnAfterLanding(true)
+                sq:SetAttribute(cr.attr)
+                sq:AddMissionCapability(cr.caps, 80)
+                aw:AddSquadron(sq)
+                aw:NewPayload(cr.tpl, -1, cr.caps, 80)
+              end
+            end
+            chief:AddLegion(aw)
+            aw:Start()
+            entry.airwing = aw
+          end
+        end
+        logInfo("Spawned %s from '%s' at (%.0f, %.0f) -> station (%.0f, %.0f)",
+          alias, tplName, spawnCoord.x, spawnCoord.z, station.x, station.z)
+      end
+    elseif entry and entry.group and entry.group:IsAlive() and station and not entry.isLiveME then
+      if not entry.stationCoord or entry.stationCoord:Get2DDistance(station) > relocThresh then
+        RD.RouteCarrierPatrol(entry, station)
+        logInfo("Relocated %s patrol to active front station (%.0f, %.0f)", sTag, station.x, station.z)
+      end
+    end
+
+    otherStation = station or (entry and entry.stationCoord) or otherStation
+  end
+end
+
 function RD.Start()
   logInfo("Initializing RealismoDinamico Campaign Layer...")
   if not RD.PersistenceEnabled then
@@ -7722,6 +8248,8 @@ function RD.Start()
       table.insert(deferredZones, z)
     end
   end
+  RD.SetupSupportOrbits()
+  RD.UpdateCarriers(saved and saved.carriers or nil)
 
   local function finalizeStartupHydration()
     RD.RecomputeSideBonuses()
@@ -7729,6 +8257,16 @@ function RD.Start()
     RD.UpdateMapLabels()
     if saved and saved.missions and RD.Missions and RD.Missions.Restore then
       RD.Missions.Restore(saved.missions)
+    end
+    if not (RD.CTLD and RD.CTLD.Init) and lfs and lfs.writedir then
+      local ctldPath = lfs.writedir() .. [[Missions\RealismoDinamico\RD_CTLD.lua]]
+      pcall(dofile, ctldPath)
+    end
+    if RD.CTLD and RD.CTLD.Init then
+      RD.CTLD.Init()
+      if saved and saved.ctld and RD.CTLD.RestoreState then
+        RD.CTLD.RestoreState(saved.ctld)
+      end
     end
     logInfo("Staggered startup hydration complete (%d deferred zones restored).", #deferredZones)
   end
@@ -7740,7 +8278,11 @@ function RD.Start()
     local function hydrateNextBatch()
       local stopIdx = math.min(#deferredZones, idx + batchSize - 1)
       for i = idx, stopIdx do
-        pcall(hydrateZone, deferredZones[i])
+        local dz = deferredZones[i]
+        local okH, errH = xpcall(function() hydrateZone(dz) end, debug.traceback)
+        if not okH then
+          logWarn("hydrateZone failed for %s: %s", tostring(dz and dz.name), tostring(errH))
+        end
       end
       idx = stopIdx + 1
       if idx <= #deferredZones then
