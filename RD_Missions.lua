@@ -13,11 +13,16 @@ M.CONFIG = {
   MAX_BOARD_SIZE              = 10,   -- max open+active missions per side
   DEFAULT_TTL_TICKS           = 2,    -- 2 * 300 s = 10 min before AI fallback
   AI_FALLBACK_ENABLED         = true,
+  BAI_ENABLED                 = false, -- disabled for now per user request
+  CAS_ENABLED                 = true,  -- enabled with SetDetection + EngageTargetsInZone + boosted GLSCO spotter
   MAX_AI_FALLBACKS_PER_TICK   = 2,    -- per side per 5-min tick
-  SABOTAGE_HELO_PENALTY       = 30,
+  SABOTAGE_HELO_PENALTY       = 3000,
   AI_REWARD_MULTIPLIER        = 0,    -- AI completions do not generate free supply (player-only rewards)
   CAS_DURATION_SEC            = 1200, -- 20 min execution cap for AI CAS
   CAP_DURATION_SEC            = 1500, -- 25 min execution cap for AI CAP
+  CAP_ENGAGE_RANGE_NM         = 45,   -- NM detection/engagement radius around CAP flights (AFDP 3-0)
+  CAP_MAX_STANDING_PER_SIDE   = 2,    -- standing frontline/airbase CAPs per side
+  MIN_CAP_BEFORE_OFFENSE      = 1,    -- AFDP 5-0 gate: require active CAP before offensive sorties
   QUEUED_TIMEOUT_TICKS        = 2,    -- cancel AI auftrag if still PLANNED/QUEUED/REQUESTED after N ticks
   MAX_TARGET_RETRIES          = 2,    -- max consecutive AI failures per side/type/target before cooldown
   TARGET_RETRY_COOLDOWN_TICKS = 4,    -- cooldown ticks before retrying AI dispatch on a repeatedly failed target
@@ -27,23 +32,23 @@ M.CONFIG = {
     STRIKE   = 3,
     CAS      = 2,
     BAI      = 2,
-    CAP      = 2,
+    CAP      = 3,
     RESUPPLY = 2,
   },
   REWARD_SUPPLY = {
-    SEAD     = 30,
-    STRIKE   = 40,
-    CAS      = 35,
-    BAI      = 30,
-    CAP      = 25,
-    RESUPPLY = 45,
+    SEAD     = 3000,
+    STRIKE   = 4000,
+    CAS      = 3500,
+    BAI      = 3000,
+    CAP      = 2500,
+    RESUPPLY = 4500,
   },
   AI_SORTIE_COST = {
-    SEAD     = 15,
-    STRIKE   = 20,
-    CAS      = 15,
-    BAI      = 15,
-    CAP      = 10,
+    SEAD     = 1500,
+    STRIKE   = 2000,
+    CAS      = 1500,
+    BAI      = 1500,
+    CAP      = 1000,
     RESUPPLY = 0,
   },
 }
@@ -145,6 +150,14 @@ local function getZoneTargetStatic(z)
       end
     end
   end
+  for _, c in ipairs(z.boundCities or {}) do
+    for slot = 1, 4 do
+      local st = c.cityUpgrades and c.cityUpgrades[slot]
+      if st and st.IsAlive and st:IsAlive() then
+        return st, string.format("CITYUPGRADE%d", slot)
+      end
+    end
+  end
   return nil, nil
 end
 
@@ -229,10 +242,28 @@ local function getSpecificTargetStatic(z, targetRef)
           return nil
         end
       end
-    elseif z.kind == "FOB" and z.upgradeStatics then
-      local maxLvl = (RD.CONFIG and RD.CONFIG.FOB_MAX_UPGRADE) or 3
+    end
+    if z.upgradeStatics then
+      local maxLvl = (RD.CONFIG and RD.CONFIG.UPGRADE_MAX) or 3
       for lvl = 1, maxLvl do
         local st = z.upgradeStatics[lvl]
+        if st and st.GetName and st:GetName() == targetRef then
+          if st.IsAlive and st:IsAlive() then return st end
+          return nil
+        end
+      end
+    end
+    if z.baseStatics then
+      for _, st in pairs(z.baseStatics) do
+        if st and st.GetName and st:GetName() == targetRef then
+          if st.IsAlive and st:IsAlive() then return st end
+          return nil
+        end
+      end
+    end
+    for _, c in ipairs(z.boundCities or {}) do
+      for slot = 1, 4 do
+        local st = c.cityUpgrades and c.cityUpgrades[slot]
         if st and st.GetName and st:GetName() == targetRef then
           if st.IsAlive and st:IsAlive() then return st end
           return nil
@@ -282,10 +313,18 @@ function M.IsTargetDead(m)
   elseif m.type == "STRIKE" then
     return not isSpecificStaticAlive(z, m.targetRef)
   elseif m.type == "BAI" then
+    if not M.CONFIG.BAI_ENABLED then return false end
     if m.targetRef then
+      if RD._DeliveredConvoyGroups and RD._DeliveredConvoyGroups[m.targetRef] then
+        return false
+      end
       local grp, alive = findGroupAliveByName(m.targetRef)
       if grp then
+        m.sawLiveGroup = true
         return not alive
+      end
+      if m.isGroupTarget or m.sawLiveGroup then
+        return true
       end
       local atk = RD.Zones and RD.Zones[m.targetRef]
       if atk then
@@ -293,7 +332,7 @@ function M.IsTargetDead(m)
         return (not activeAssault) and (z.attackerName ~= m.targetRef)
       end
     end
-    return z.attackerName == nil and z.state ~= "THREATENED"
+    return false
   elseif m.type == "CAS" then
     if m.targetRef and m.targetRef ~= z.name then
       local grp, alive = findGroupAliveByName(m.targetRef)
@@ -456,7 +495,7 @@ end
 -- ============================================================================
 -- 1. MISSION CREATION & VALIDATION
 -- ============================================================================
-function M.AddMission(sideId, mType, z, targetRef, coord, desc)
+function M.AddMission(sideId, mType, z, targetRef, coord, desc, ttlOverride)
   local board = M.Board[sideId]
   if not board or not z then return nil end
   if #board >= M.CONFIG.MAX_BOARD_SIZE then return nil end
@@ -467,6 +506,7 @@ function M.AddMission(sideId, mType, z, targetRef, coord, desc)
   M.NextId = M.NextId + 1
 
   local c = coord or z.coord
+  local ttl = (ttlOverride ~= nil) and ttlOverride or (M.CONFIG.DEFAULT_TTL_TICKS or 2)
   local rec = {
     id            = id,
     side          = sideId,
@@ -477,7 +517,7 @@ function M.AddMission(sideId, mType, z, targetRef, coord, desc)
     coord         = c and { x = c.x, z = c.z } or nil,
     description   = desc or string.format("%s at %s", mType, z.name),
     createdTick   = RD.HeartbeatTicks or 0,
-    expiresAtTick = (RD.HeartbeatTicks or 0) + (M.CONFIG.DEFAULT_TTL_TICKS or 2),
+    expiresAtTick = (RD.HeartbeatTicks or 0) + ttl,
     assignedTo    = nil,
     auftrag       = nil,
     rewardSupply  = M.CONFIG.REWARD_SUPPLY[mType] or 30,
@@ -498,15 +538,26 @@ function M.IsMissionStillValid(m)
     if z.owner ~= enemyOf(m.side) then return false end
     return isSpecificStaticAlive(z, m.targetRef)
   elseif m.type == "CAS" then
+    if not M.CONFIG.CAS_ENABLED then return false end
     return z.state == "ASSAULT" or z.state == "THREATENED"
   elseif m.type == "BAI" then
+    if not M.CONFIG.BAI_ENABLED then return false end
     if m.targetRef then
+      if RD._DeliveredConvoyGroups and RD._DeliveredConvoyGroups[m.targetRef] then
+        return false
+      end
       local grp, alive = findGroupAliveByName(m.targetRef)
-      if grp then return alive end
+      if grp then
+        m.sawLiveGroup = true
+        return alive
+      end
+      if m.isGroupTarget or m.sawLiveGroup then
+        return false
+      end
     end
     return z.state == "THREATENED" or (z.attackerName ~= nil)
   elseif m.type == "CAP" then
-    return z.state == "ASSAULT" or z.state == "THREATENED" or z.hop == 0
+    return z.state == "ASSAULT" or z.state == "THREATENED" or (z.owner == m.side and (z.hop or 99) <= 1) or z.hop == 0
   elseif m.type == "RESUPPLY" then
     return z.owner == m.side and (z.state == "RESUPPLY" or z.supply < 60)
   end
@@ -516,16 +567,101 @@ end
 function M.GenerateFromCampaignState()
   for _, sideId in ipairs({ coalition.side.BLUE, coalition.side.RED }) do
     local enemy = enemyOf(sideId)
+
+    -- 0. AFDP 3-0 / 1-1: Standing & predictive CAP over threatened / frontline friendly zones
+    local capCandidates = {}
+    for _, z in ipairs(RD.ZoneList) do
+      if z.owner == sideId then
+        local prio = nil
+        if z.state == "ASSAULT" or z.state == "THREATENED" then
+          prio = 1
+        elseif (z.hop or 99) == 0 and z.kind == "AIRBASE" then
+          prio = 2
+        elseif (z.hop or 99) == 0 then
+          prio = 3
+        end
+        if prio then
+          table.insert(capCandidates, { zone = z, prio = prio })
+        end
+      end
+    end
+    table.sort(capCandidates, function(a, b) return a.prio < b.prio end)
+    local capAdded = 0
+    local maxStandingCap = M.CONFIG.CAP_MAX_STANDING_PER_SIDE or 2
+    for _, cand in ipairs(capCandidates) do
+      if capAdded >= maxStandingCap then break end
+      local z = cand.zone
+      local desc = (cand.prio == 1)
+        and string.format("CAP: Defend %s airspace & ground units", z.name)
+        or string.format("CAP: Frontline air superiority over %s", z.name)
+      if M.AddMission(sideId, "CAP", z, z.name, z.coord, desc, 0) then
+        capAdded = capAdded + 1
+      end
+    end
+
+    -- 0b. AFDP 2-0: BAI against closest frontline enemy supply convoys (disabled when BAI_ENABLED = false)
+    if M.CONFIG.BAI_ENABLED then
+      local maxBaiDist = (RD.CONFIG and RD.CONFIG.HELO_BAI_MAX_DIST_M) or 60000
+      local convoyTargets = {}
+      for _, sm in ipairs(RD.SupplyMissions or {}) do
+        if (sm.status == "IN_TRANSIT" or sm.status == "UNLOADING") and sm.side == enemy and sm.transport == "CONVOY" and sm.auftrag and sm.auftrag.GetOpsGroups then
+          local destZ = RD.Zones and RD.Zones[sm.to]
+          local srcZ  = RD.Zones and RD.Zones[sm.from]
+          local nearFront = (destZ and (destZ.hop or 99) <= 1) or (srcZ and (srcZ.hop or 99) <= 1)
+          if destZ and nearFront then
+            pcall(function()
+              for _, og in ipairs(sm.auftrag:GetOpsGroups() or {}) do
+                local grp = og.GetGroup and og:GetGroup()
+                if grp and grp:IsAlive() then
+                  local gc = grp:GetCoordinate()
+                  local gName = grp:GetName()
+                  if gc and gName and not (RD._DeliveredConvoyGroups and RD._DeliveredConvoyGroups[gName]) then
+                    local minDist = math.huge
+                    for _, fz in ipairs(RD.ZoneList) do
+                      if fz.owner == sideId and (fz.hop or 99) <= 1 and fz.coord then
+                        local d = gc:Get2DDistance(fz.coord)
+                        if d < minDist then minDist = d end
+                      end
+                    end
+                    if minDist <= maxBaiDist then
+                      table.insert(convoyTargets, {
+                        zone = destZ,
+                        grpName = gName,
+                        coord = gc,
+                        dist = minDist,
+                        from = sm.from,
+                        to = sm.to,
+                      })
+                    end
+                  end
+                end
+              end
+            end)
+          end
+        end
+      end
+      table.sort(convoyTargets, function(a, b) return a.dist < b.dist end)
+      for _, ct in ipairs(convoyTargets) do
+        local rec = M.AddMission(sideId, "BAI", ct.zone, ct.grpName, ct.coord,
+          string.format("BAI: Destroy enemy supply convoy (%s -> %s)", tostring(ct.from), tostring(ct.to)), 0)
+        if rec then
+          rec.isGroupTarget = true
+          rec.sawLiveGroup = true
+        end
+      end
+    end
+
     for _, z in ipairs(RD.ZoneList) do
       -- 1. SEAD against frontline enemy SAMs
-      if z.owner == enemy and (z.hop or 99) <= 1 and (z.samLevel or 0) >= 1 and z.samGroup and z.samGroup:IsAlive() then
+      if z.owner == enemy and (z.hop or 99) <= 1 and (z.samLevel or 0) >= 1 and z.samGroup and z.samGroup:IsAlive() and hasAliveSamEmitters(z.samGroup) then
         local sc = z.samGroup:GetCoordinate()
         M.AddMission(sideId, "SEAD", z, z.samGroup:GetName(), sc,
           string.format("SEAD: Destroy enemy SAM at %s", z.name))
       end
 
-      -- 2. STRIKE against enemy upgrades (only when heavy SAMs <= L1 are cleared)
-      if z.owner == enemy and (z.hop or 99) <= 2 and (z.samLevel or 0) <= 1 then
+      -- 2. AFDP 3-02: STRIKE against strategic structures (when SAMs <= L1 or emitters dead)
+      local samCleared = (z.samLevel or 0) <= 1 or (z.samGroup and not hasAliveSamEmitters(z.samGroup))
+      if z.owner == enemy and (z.hop or 99) <= 2 and samCleared then
         local st, label = getZoneTargetStatic(z)
         if st then
           M.AddMission(sideId, "STRIKE", z, st:GetName(), st:GetCoordinate(),
@@ -567,7 +703,7 @@ function M.CompleteMission(m, byPlayer, reason)
     M.PlayerMission[m.assignedTo] = nil
   end
 
-  local isPlayer = (type(byPlayer) == "string" and byPlayer ~= "" and byPlayer ~= "AI Squadron" and byPlayer ~= "AI Flight")
+  local isPlayer = (type(byPlayer) == "string" and byPlayer ~= "" and byPlayer ~= "AI Squadron" and byPlayer ~= "AI Flight" and not byPlayer:match("^AI "))
   local baseReward = m.rewardSupply or 30
   local reward = isPlayer and baseReward or math.floor(baseReward * (M.CONFIG.AI_REWARD_MULTIPLIER or 0))
 
@@ -621,26 +757,160 @@ local function dispatchAIFallback(m)
 
   if not M.IsMissionStillValid(m) then return false end
 
+  -- Navmesh Commander Gate: collect all SAFE friendly AIRBASEs (skipping bases under enemy SAM umbrellas)
+  local launchAbZone = nil
+  local safeAbLegions = {}
+  local anyAbUnderSam, anyBlkZone = nil, nil
+  if z.coord and RD.ZoneList then
+    local safeList = {}
+    for _, cand in ipairs(RD.ZoneList) do
+      if cand.owner == m.side and cand.kind == "AIRBASE" and cand.coord and not cand.opsSuspended then
+        local underSam, blkZone = false, nil
+        if m.type ~= "SEAD" and m.type ~= "RESUPPLY" and RD.IsCoordUnderEnemySAM then
+          underSam, blkZone = RD.IsCoordUnderEnemySAM(m.side, cand.coord)
+        end
+        if underSam then
+          if not anyAbUnderSam then anyAbUnderSam, anyBlkZone = cand, blkZone end
+        else
+          table.insert(safeList, { zone = cand, dist = cand.coord:Get2DDistance(z.coord) })
+        end
+      end
+    end
+    table.sort(safeList, function(a, b) return a.dist < b.dist end)
+    if safeList[1] then launchAbZone = safeList[1].zone end
+    for _, item in ipairs(safeList) do
+      if item.zone.legion then table.insert(safeAbLegions, item.zone.legion) end
+    end
+  end
+  if not launchAbZone and anyAbUnderSam and m.type ~= "SEAD" and m.type ~= "RESUPPLY" then
+    logRD("CANCELLED", m, "launch_base_under_enemy_sam", string.format("base=%s sam=%s", anyAbUnderSam.name, anyBlkZone and anyBlkZone.name or "?"))
+    return false
+  end
+
   local auftrag = nil
+  local desiredWeaponType = nil
+  local handledByHeloPad = false
+  local alreadyPaid = false
+  local paid, sortieCost, costSource = false, 0, nil
   if m.type == "SEAD" and z.samGroup and hasAliveSamEmitters(z.samGroup) then
     auftrag = AUFTRAG:NewSEAD(z.samGroup, 25000)
+    if auftrag and auftrag.SetMissionSpeed then auftrag:SetMissionSpeed(450) end
+    if auftrag and ENUMS and ENUMS.WeaponFlag then
+      -- Defer WeaponFlag restriction until OnAfterStarted so LEGION._CohortCan (exact BitType match) passes
+      desiredWeaponType = ENUMS.WeaponFlag.AntiRadarMissile + ENUMS.WeaponFlag.AntiRadarMissile2
+    end
   elseif m.type == "STRIKE" then
     local st = getSpecificTargetStatic(z, m.targetRef)
     if st then
-      auftrag = AUFTRAG:NewSTRIKE(st, 15000)
+      auftrag = AUFTRAG:NewSTRIKE(st, 12000)
+      if auftrag and auftrag.SetMissionSpeed then auftrag:SetMissionSpeed(450) end
+      if auftrag and ENUMS and ENUMS.MissionTask then
+        auftrag.missionTask = ENUMS.MissionTask.PINPOINTSTRIKE
+        auftrag.DCStask = auftrag:GetDCSMissionTask()
+      end
+      if auftrag and ENUMS and ENUMS.WeaponFlag then
+        desiredWeaponType = ENUMS.WeaponFlag.AnyBomb + ENUMS.WeaponFlag.AnyASM2
+      end
+      local stCoord = st.GetCoordinate and st:GetCoordinate()
+      if auftrag and launchAbZone and stCoord and RD.FindSafePath and auftrag.SetMissionIngressCoord then
+        local path = RD.FindSafePath(m.side, launchAbZone.coord, stCoord)
+        if path and path.firstDetourCoord then
+          auftrag:SetMissionIngressCoord(path.firstDetourCoord, 12000)
+          if auftrag.SetMissionEgressCoord then
+            auftrag:SetMissionEgressCoord(path.firstDetourCoord, 12000)
+          end
+        end
+      end
     end
   elseif m.type == "CAS" then
-    auftrag = AUFTRAG:NewCAS(z.zone, 12000)
-    if auftrag and auftrag.SetDuration then
-      auftrag:SetDuration(M.CONFIG.CAS_DURATION_SEC or 1200)
+    local casCoord = z.battleMidCoord or (m.coord and COORDINATE:New(m.coord.x, 0, m.coord.z)) or z.coord
+    if not casCoord then return false end
+    paid, sortieCost, costSource = deductAISortieCost(m.side, m.type, m.targetZone)
+    if not paid then
+      logRD("CANCELLED", m, "insufficient_supply_for_ai_sortie", string.format("cost=%d", sortieCost or 0))
+      return false
+    end
+    alreadyPaid = true
+    if RD.DispatchHeloCAS then
+      local okHelo, heloAuftrag, heloMode, launchBase = RD.DispatchHeloCAS(m.side, z, casCoord)
+      if okHelo and heloAuftrag then
+        auftrag = heloAuftrag
+        handledByHeloPad = true
+        m.heloInterdictionMode = heloMode
+        m.launchBase = launchBase
+      end
+    end
+    if not auftrag then
+      local casZone = ZONE_RADIUS:New(string.format("CAS_Z_%d", m.id), casCoord:GetVec2(), 4500)
+      auftrag = AUFTRAG:NewCASENHANCED(casZone, 8000, 260, 12)
+      if auftrag then
+        if auftrag.SetDuration then
+          auftrag:SetDuration(M.CONFIG.CAS_DURATION_SEC or 1200)
+        end
+        local origStarted = auftrag.OnAfterStarted
+        local function armCASFlight(missionObj)
+          if not missionObj.GetOpsGroups then return end
+          pcall(function()
+            for _, og in ipairs(missionObj:GetOpsGroups() or {}) do
+              if og.SetDetection then og:SetDetection(true) end
+              if og.AddTaskEnrouteEngageTargetsInZone then
+                og:AddTaskEnrouteEngageTargetsInZone(casZone, { "Ground Units", "Armor", "Infantry", "Artillery", "Air Defence", "Unarmed vehicles" }, 1)
+              end
+              local grp = og.GetGroup and og:GetGroup()
+              if grp and grp:IsAlive() and RD.AttachCASSpotter then
+                RD.AttachCASSpotter(grp)
+              end
+            end
+          end)
+        end
+        function auftrag:OnAfterStarted(From, Event, To)
+          if origStarted then pcall(origStarted, self, From, Event, To) end
+          armCASFlight(self)
+        end
+        local origExec = auftrag.OnAfterExecuting
+        function auftrag:OnAfterExecuting(From, Event, To)
+          if origExec then pcall(origExec, self, From, Event, To) end
+          armCASFlight(self)
+        end
+      end
     end
   elseif m.type == "BAI" then
-    local targetCoord = m.coord and COORDINATE:New(m.coord.x, 0, m.coord.z) or z.coord
-    auftrag = AUFTRAG:NewBOMBING(targetCoord, 12000)
+    local convoyGrp, convoyAlive = findGroupAliveByName(m.targetRef)
+    if not convoyGrp or not convoyAlive then
+      return false
+    end
+    local targetCoord = (convoyGrp.GetCoordinate and convoyGrp:GetCoordinate())
+      or (m.coord and COORDINATE:New(m.coord.x, 0, m.coord.z))
+      or z.coord
+    paid, sortieCost, costSource = deductAISortieCost(m.side, m.type, m.targetZone)
+    if not paid then
+      logRD("CANCELLED", m, "insufficient_supply_for_ai_sortie", string.format("cost=%d", sortieCost or 0))
+      return false
+    end
+    alreadyPaid = true
+    if RD.DispatchHeloInterdiction then
+      local okHelo, heloAuftrag, heloMode, launchBase = RD.DispatchHeloInterdiction(m.side, z, convoyGrp, targetCoord)
+      if okHelo and heloAuftrag then
+        auftrag = heloAuftrag
+        handledByHeloPad = true
+        m.heloInterdictionMode = heloMode
+        m.launchBase = launchBase
+      end
+    end
+    if not auftrag then
+      auftrag = AUFTRAG:NewBAI(convoyGrp, 10000)
+    end
   elseif m.type == "CAP" then
-    auftrag = AUFTRAG:NewCAP(z.zone, 20000)
-    if auftrag and auftrag.SetDuration then
-      auftrag:SetDuration(M.CONFIG.CAP_DURATION_SEC or 1500)
+    local capDur = M.CONFIG.CAP_DURATION_SEC or 1500
+    m.plannedDuration = capDur
+    auftrag = AUFTRAG:NewCAP(z.zone, 20000, 400, z.coord, nil, nil, {"Air"})
+    if auftrag then
+      if auftrag.SetEngageDetected then
+        auftrag:SetEngageDetected(M.CONFIG.CAP_ENGAGE_RANGE_NM or 45, {"Air"})
+      end
+      if auftrag.SetDuration then
+        auftrag:SetDuration(capDur)
+      end
     end
   elseif m.type == "RESUPPLY" then
     -- Virtual pool transfer fallback if no player flew it within TTL
@@ -659,10 +929,37 @@ local function dispatchAIFallback(m)
 
   if not auftrag then return false end
 
-  local paid, sortieCost, costSource = deductAISortieCost(m.side, m.type, m.targetZone)
-  if not paid then
-    logRD("CANCELLED", m, "insufficient_supply_for_ai_sortie", string.format("cost=%d", sortieCost or 0))
-    return false
+  if anyAbUnderSam and #safeAbLegions > 0 then
+    auftrag.specialLegions = safeAbLegions
+  end
+  if desiredWeaponType then
+    local origStarted = auftrag.OnAfterStarted
+    function auftrag:OnAfterStarted(From, Event, To)
+      self.engageWeaponType = desiredWeaponType
+      self.DCStask = self:GetDCSMissionTask()
+      if origStarted then
+        pcall(origStarted, self, From, Event, To)
+      end
+    end
+  end
+
+  -- Explicit ROE/ROT per AFDP 3-0 / 1-1 so flights engage reliably
+  if ENUMS and ENUMS.ROE and auftrag.SetROE then
+    auftrag:SetROE(ENUMS.ROE.OpenFire)
+  end
+  if ENUMS and ENUMS.ROT and auftrag.SetROT then
+    auftrag:SetROT(ENUMS.ROT.EvadeFire)
+  end
+
+  if not alreadyPaid then
+    paid, sortieCost, costSource = deductAISortieCost(m.side, m.type, m.targetZone)
+    if not paid then
+      logRD("CANCELLED", m, "insufficient_supply_for_ai_sortie", string.format("cost=%d", sortieCost or 0))
+      return false
+    end
+  end
+  if handledByHeloPad and m.launchBase then
+    costSource = string.format("%s(%s)", tostring(costSource or "supply"), tostring(m.launchBase))
   end
 
   m.state = "AI_ACTIVE"
@@ -670,12 +967,42 @@ local function dispatchAIFallback(m)
   m.dispatchedTick = curTick
   m.queuedSinceTick = curTick
 
+  local origOnAfterExecuting = auftrag.OnAfterExecuting
+  function auftrag:OnAfterExecuting(From, Event, To)
+    m.executingStartedAt = self.Texecuting or (timer and timer.getAbsTime and timer.getAbsTime()) or 0
+    if origOnAfterExecuting then
+      pcall(origOnAfterExecuting, self, From, Event, To)
+    end
+  end
+
+  local origOnAfterSuccess = auftrag.OnAfterSuccess
+
   -- Verified in Moose.lua: AUFTRAG FSM transitions Success (L177391/L182014),
   -- Failed (L177392/L182056), Cancel (L177389/L181881). Do NOT use OnAfterDone.
+  -- Note: AUFTRAG:onafterDone clears self.Texecuting = nil before OnAfterSuccess runs,
+  -- so CAP checks m.executingStartedAt captured in OnAfterExecuting.
   function auftrag:OnAfterSuccess(From, Event, To)
+    if origOnAfterSuccess then
+      pcall(origOnAfterSuccess, self, From, Event, To)
+    end
     if m.state ~= "AI_ACTIVE" then return end
     m.auftrag = nil
-    if m.type == "CAP" or M.IsTargetDead(m) then
+    if m.heloInterdictionMode == "AMBUSH" then
+      -- Ambush squad is now deployed; keep mission AI_ACTIVE until the convoy dies or escapes
+      m.ambushDeployed = true
+      m.ambushIftName = self._rdAmbushIftAlias
+      if M.IsTargetDead(m) then
+        M.CompleteMission(m, "AI Helo Ambush", "ambush_convoy_destroyed")
+      end
+    elseif m.type == "CAP" then
+      local dur = m.plannedDuration or self.durationExe
+      local tExe = m.executingStartedAt or self.Texecuting
+      if dur and tExe and timer and timer.getAbsTime and (timer.getAbsTime() - tExe) >= (dur - 15) then
+        M.CompleteMission(m, "AI Squadron", "cap_duration_complete")
+      else
+        failMission(m, "cap_ended_early", false)
+      end
+    elseif M.IsTargetDead(m) then
       M.CompleteMission(m, "AI Squadron", "auftrag_success_verified")
     else
       failMission(m, "auftrag_success_but_target_alive", true)
@@ -693,9 +1020,9 @@ local function dispatchAIFallback(m)
     if m.state ~= "AI_ACTIVE" then return end
     m.auftrag = nil
     if m.type == "CAP" then
-      local dur = self.durationExe
-      local tExe = self.Texecuting
-      if dur and tExe and timer and timer.getAbsTime and (timer.getAbsTime() - tExe) >= (dur - 5) then
+      local dur = m.plannedDuration or self.durationExe
+      local tExe = m.executingStartedAt or self.Texecuting
+      if dur and tExe and timer and timer.getAbsTime and (timer.getAbsTime() - tExe) >= (dur - 15) then
         M.CompleteMission(m, "AI Squadron", "cap_duration_complete")
       else
         failMission(m, "cap_cancelled_early", true)
@@ -707,10 +1034,15 @@ local function dispatchAIFallback(m)
     end
   end
 
-  chief.commander:AddMission(auftrag)
-  logRD("DISPATCH", m, "ai_fallback", string.format("sortieCost=%d costSource=%s", sortieCost or 0, tostring(costSource)))
-  logInfo("AI Fallback DISPATCHED: #%d [%s] %s -> %s via CHIEF (cost=%d from %s)",
-    m.id, sideName(m.side), m.type, m.targetZone, sortieCost or 0, tostring(costSource))
+  if not handledByHeloPad then
+    chief.commander:AddMission(auftrag)
+  end
+  logRD("DISPATCH", m, handledByHeloPad and ("helo_" .. tostring(m.heloInterdictionMode)) or "ai_fallback",
+    string.format("sortieCost=%d costSource=%s", sortieCost or 0, tostring(costSource)))
+  logInfo("AI Fallback DISPATCHED: #%d [%s] %s -> %s via %s (cost=%d from %s)",
+    m.id, sideName(m.side), m.type, m.targetZone,
+    handledByHeloPad and ("HELO_" .. tostring(m.heloInterdictionMode)) or "CHIEF",
+    sortieCost or 0, tostring(costSource))
   return true
 end
 
@@ -720,20 +1052,46 @@ function M.ProcessBoardTick()
   for _, sideId in ipairs({ coalition.side.BLUE, coalition.side.RED }) do
     local board = M.Board[sideId]
     local kept = {}
+    local pendingDefensive = {}
+    local pendingOffensive = {}
+    local activeCap = 0
     local aiDispatched = 0
 
     for _, m in ipairs(board) do
+      local mZone = RD.Zones and RD.Zones[m.targetZone]
       if m.state == "DONE" or m.state == "FAILED" then
         if m.auftrag then
           cancelAuftrag(m, "prune_finished")
         end
+      elseif m.type == "BAI" and (m.state == "AI_ACTIVE" or m.state == "PLAYER_ASSIGNED") and M.IsTargetDead(m) then
+        if m.state == "PLAYER_ASSIGNED" and isPlayerVerifiedParticipant(m, mZone) then
+          M.CompleteMission(m, m.assignedTo, "convoy_destroyed_player")
+        else
+          M.CompleteMission(m, m.ambushDeployed and "AI Helo Ambush" or "AI Squadron", "convoy_destroyed")
+        end
+      elseif m.type == "SEAD" and m.state == "AI_ACTIVE" and mZone and mZone.owner == enemyOf(m.side) and M.IsTargetDead(m) then
+        -- AFDP 3-0/2-0: SEAD emitters dead -> immediate RTB instead of loitering into SHORAD
+        M.CompleteMission(m, "AI Squadron", "sam_emitters_destroyed_rtb")
       elseif not M.IsMissionStillValid(m) then
         -- Never grant reward-on-invalid; cancel any bound auftrag and release slot immediately
         failMission(m, "invalidated", false)
       elseif m.state == "AI_ACTIVE" then
         local auf = m.auftrag
         if not auf then
-          failMission(m, "orphan_ai_active_no_auftrag", false)
+          if m.ambushDeployed then
+            if M.IsTargetDead(m) then
+              M.CompleteMission(m, "AI Helo Ambush", "ambush_convoy_destroyed")
+            elseif (m.targetRef and RD._DeliveredConvoyGroups and RD._DeliveredConvoyGroups[m.targetRef])
+              or (curTick - (m.dispatchedTick or curTick)) >= 4 then
+              failMission(m, "ambush_convoy_escaped", false)
+            else
+              env.info(string.format("[RD] AI_ACTIVE missionId=%s type=%s side=%s zone=%s state=%s auftragStatus=ambush_deployed",
+                tostring(m.id), tostring(m.type), sideName(m.side), tostring(m.targetZone), tostring(m.state)))
+              table.insert(kept, m)
+            end
+          else
+            failMission(m, "orphan_ai_active_no_auftrag", false)
+          end
         else
           local isWaitingAssets = (auf.IsPlanned and auf:IsPlanned())
             or (auf.IsQueued and auf:IsQueued())
@@ -751,27 +1109,66 @@ function M.ProcessBoardTick()
             if not isWaitingAssets then
               m.queuedSinceTick = nil
             end
+            if m.type == "CAP" then
+              activeCap = activeCap + 1
+            end
             env.info(string.format("[RD] AI_ACTIVE missionId=%s type=%s side=%s zone=%s state=%s auftragStatus=%s",
               tostring(m.id), tostring(m.type), sideName(m.side), tostring(m.targetZone),
               tostring(m.state), tostring(auf.status or "UNKNOWN")))
             table.insert(kept, m)
           end
         end
+      elseif m.state == "PLAYER_ASSIGNED" then
+        if m.type == "CAP" then activeCap = activeCap + 1 end
+        table.insert(kept, m)
       elseif m.state == "OPEN" and M.CONFIG.AI_FALLBACK_ENABLED and curTick >= (m.expiresAtTick or 0) then
-        if aiDispatched < (M.CONFIG.MAX_AI_FALLBACKS_PER_TICK or 2) then
-          if dispatchAIFallback(m) then
-            aiDispatched = aiDispatched + 1
-          end
+        if m.type == "CAP" or m.type == "RESUPPLY" then
+          table.insert(pendingDefensive, m)
+        else
+          table.insert(pendingOffensive, m)
         end
-        if m.state ~= "DONE" and m.state ~= "FAILED" then
-          table.insert(kept, m)
-        end
+        table.insert(kept, m)
       else
         table.insert(kept, m)
       end
     end
 
-    M.Board[sideId] = kept
+    -- Pass 1 (AFDP 3-0 / 1-1): Dispatch defensive CAP & RESUPPLY first
+    local maxFallbacks = M.CONFIG.MAX_AI_FALLBACKS_PER_TICK or 2
+    local openCapPending = 0
+    for _, m in ipairs(pendingDefensive) do
+      if m.type == "CAP" then openCapPending = openCapPending + 1 end
+    end
+
+    for _, m in ipairs(pendingDefensive) do
+      if aiDispatched >= maxFallbacks then break end
+      if dispatchAIFallback(m) then
+        aiDispatched = aiDispatched + 1
+        if m.type == "CAP" then
+          activeCap = activeCap + 1
+          openCapPending = math.max(0, openCapPending - 1)
+        end
+      end
+    end
+
+    -- Pass 2 (AFDP 5-0): Gate offensive sorties until CAP posture is secured (or no CAPs are pending)
+    local minCap = M.CONFIG.MIN_CAP_BEFORE_OFFENSE or 1
+    if activeCap >= minCap or openCapPending == 0 then
+      for _, m in ipairs(pendingOffensive) do
+        if aiDispatched >= maxFallbacks then break end
+        if dispatchAIFallback(m) then
+          aiDispatched = aiDispatched + 1
+        end
+      end
+    end
+
+    local finalKept = {}
+    for _, m in ipairs(kept) do
+      if m.state ~= "DONE" and m.state ~= "FAILED" then
+        table.insert(finalKept, m)
+      end
+    end
+    M.Board[sideId] = finalKept
   end
 
   M.GenerateFromCampaignState()
@@ -796,6 +1193,9 @@ function M.AcceptMission(playerName, sideId, missionId, groupObj)
   m.state = "PLAYER_ASSIGNED"
   m.assignedTo = playerName
   M.PlayerMission[playerName] = { side = sideId, id = m.id }
+  if m.type == "CAS" and groupObj and RD.AttachCASSpotter then
+    RD.AttachCASSpotter(groupObj)
+  end
 
   local c = m.coord and COORDINATE:New(m.coord.x, 0, m.coord.z) or (RD.Zones[m.targetZone] and RD.Zones[m.targetZone].coord)
   notifyGroup(groupObj, string.format(
@@ -949,6 +1349,11 @@ end
 -- ============================================================================
 -- 4. CAMPAIGN & DCS EVENT HOOKS
 -- ============================================================================
+local function tryImmediateAIDispatch(m)
+  if not m or m.state ~= "OPEN" or not M.CONFIG.AI_FALLBACK_ENABLED then return false end
+  return dispatchAIFallback(m)
+end
+
 function M.OnCampaignEvent(evName, zone, extra)
   if evName == "CAMPAIGN_STARTED" then
     M.GenerateFromCampaignState()
@@ -957,16 +1362,81 @@ function M.OnCampaignEvent(evName, zone, extra)
     M.ProcessBoardTick()
   elseif evName == "ATTACK_LOCKED" and zone and extra and extra.attacker then
     local atk = extra.attacker
-    M.AddMission(atk.owner, "CAP", zone, zone.name, zone.coord,
-      string.format("CAP: Cover assault on %s", zone.name))
-    M.AddMission(zone.owner, "BAI", zone, atk.name, atk.stagingCoord or zone.coord,
-      string.format("BAI: Interdict %s convoys staging for %s", atk.name, zone.name))
+    local capRec = M.AddMission(atk.owner, "CAP", zone, zone.name, zone.coord,
+      string.format("CAP: Cover assault on %s", zone.name), 0)
+    tryImmediateAIDispatch(capRec)
+  elseif evName == "STAGING_CONVOY_ACTIVE" and zone and extra and extra.groupName then
+    if M.CONFIG.BAI_ENABLED and (zone.owner == coalition.side.BLUE or zone.owner == coalition.side.RED) then
+      local atkName = (extra.attacker and extra.attacker.name) or "enemy"
+      local rec = M.AddMission(zone.owner, "BAI", zone, extra.groupName, extra.coord or zone.coord,
+        string.format("BAI: Interdict %s assault convoy heading to %s", atkName, zone.name), 0)
+      if rec then
+        rec.isGroupTarget = true
+        rec.sawLiveGroup = true
+        tryImmediateAIDispatch(rec)
+      end
+    end
+  elseif evName == "SUPPLY_CONVOY_ACTIVE" and zone and extra and extra.groupName and extra.side then
+    local interdictSide = enemyOf(extra.side)
+    local srcZ = extra.from and RD.Zones and RD.Zones[extra.from] or nil
+    local nearFront = ((zone.hop or 99) <= 1) or (srcZ and (srcZ.hop or 99) <= 1)
+    if M.CONFIG.BAI_ENABLED and nearFront and (interdictSide == coalition.side.BLUE or interdictSide == coalition.side.RED) then
+      local c = extra.coord or zone.coord
+      local maxDist = (RD.CONFIG and RD.CONFIG.HELO_BAI_MAX_DIST_M) or 60000
+      local inRange = false
+      if c then
+        for _, fz in ipairs(RD.ZoneList or {}) do
+          if fz.owner == interdictSide and (fz.hop or 99) <= 1 and fz.coord then
+            if c:Get2DDistance(fz.coord) <= maxDist then
+              inRange = true
+              break
+            end
+          end
+        end
+      end
+      if inRange then
+        local rec = M.AddMission(interdictSide, "BAI", zone, extra.groupName, c,
+          string.format("BAI: Destroy enemy supply convoy (%s -> %s)", tostring(extra.from or "?"), tostring(extra.to or zone.name)), 0)
+        if rec then
+          rec.isGroupTarget = true
+          rec.sawLiveGroup = true
+          tryImmediateAIDispatch(rec)
+        end
+      end
+    end
+  elseif evName == "CONVOY_DELIVERED" and extra and extra.groupName then
+    for _, sideId in ipairs({ coalition.side.BLUE, coalition.side.RED }) do
+      for _, m in ipairs(M.Board[sideId] or {}) do
+        if m.type == "BAI" and m.targetRef == extra.groupName and (m.state == "OPEN" or m.state == "PLAYER_ASSIGNED" or m.state == "AI_ACTIVE") then
+          failMission(m, "convoy_delivered_escaped", false)
+        end
+      end
+    end
+  elseif evName == "CONVOY_DESTROYED" and extra and extra.groupName then
+    for _, sideId in ipairs({ coalition.side.BLUE, coalition.side.RED }) do
+      for _, m in ipairs(M.Board[sideId] or {}) do
+        if m.type == "BAI" and m.targetRef == extra.groupName then
+          if m.state == "PLAYER_ASSIGNED" and isPlayerVerifiedParticipant(m, zone or (RD.Zones and RD.Zones[m.targetZone])) then
+            M.CompleteMission(m, m.assignedTo, "convoy_destroyed_player")
+          elseif m.state == "AI_ACTIVE" or m.state == "PLAYER_ASSIGNED" then
+            M.CompleteMission(m, m.ambushDeployed and "AI Helo Ambush" or "AI Squadron", "convoy_destroyed")
+          elseif m.state == "OPEN" then
+            failMission(m, "convoy_destroyed_unclaimed", false)
+          end
+        end
+      end
+    end
   elseif evName == "TIC_STARTED" and zone and extra and extra.attacker then
-    local atk = extra.attacker
-    M.AddMission(atk.owner, "CAS", zone, zone.name, zone.coord,
-      string.format("CAS: Support %s assault on %s", atk.name, zone.name))
-    M.AddMission(zone.owner, "CAS", zone, zone.name, zone.coord,
-      string.format("CAS: Repel %s assault at %s", atk.name, zone.name))
+    if M.CONFIG.CAS_ENABLED then
+      local atk = extra.attacker
+      local casCoord = zone.battleMidCoord or zone.coord
+      local atkCas = M.AddMission(atk.owner, "CAS", zone, zone.name, casCoord,
+        string.format("CAS: Support %s assault on %s", atk.name, zone.name), 0)
+      local defCas = M.AddMission(zone.owner, "CAS", zone, zone.name, casCoord,
+        string.format("CAS: Repel %s assault at %s", atk.name, zone.name), 0)
+      tryImmediateAIDispatch(atkCas)
+      tryImmediateAIDispatch(defCas)
+    end
   elseif evName == "SAM_DESTROYED" and zone then
     for _, m in ipairs(M.Board[enemyOf(zone.owner)] or {}) do
       if m.type == "SEAD" and m.targetZone == zone.name then
