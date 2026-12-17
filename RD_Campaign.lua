@@ -181,7 +181,12 @@ RD.CONFIG = {
 
   -- Economy & Timing (1 global heartbeat + one-shot retreat cleanup only)
   HEARTBEAT_SEC          = 300,   -- 5-minute economy heartbeat (12 ticks = 1 hour)
-  SAVE_EVERY_N_TICKS     = 2,     -- every 10 min piggybacked on heartbeat
+  SAVE_EVERY_N_TICKS     = 3,     -- every 15 min piggybacked on heartbeat (captures/MissionEnd still save immediately)
+  SAVE_LIVE_UNITS_SNAPSHOT = true, -- include live coalition units in JSON for TacMap (set false on headless server without TacMap)
+  VERBOSE_LOGS           = false, -- keep dcs.log lean in production (set true for verbose town/RAAS debug traces)
+  STARTUP_HYDRATE_BATCH_SIZE = 6, -- zones restored per batch during staggered startup hydration
+  STARTUP_HYDRATE_STEP_SEC   = 0.25, -- seconds between startup hydration batches (prevents server load freeze)
+  RAAS_REDRAW_MIN_SEC        = 16,   -- minimum seconds between non-capture RAAS F10 redraws
   -- Graceful 3-Hour Session Drain & Restart (triggers ME Flag 9999 -> LOAD MISSION after last active RAAS finishes)
   SESSION_RESTART_ENABLED       = true,
   SESSION_RESTART_SEC           = 10800, -- 3 hours (10800 s) before entering drain mode
@@ -364,6 +369,12 @@ RD.CONFIG = {
 -- ============================================================================
 local function logInfo(fmt, ...)
   env.info("[CAMPAIGN] " .. string.format(fmt, ...))
+end
+
+local function logDebug(fmt, ...)
+  if RD.CONFIG and RD.CONFIG.VERBOSE_LOGS then
+    env.info("[CAMPAIGN] " .. string.format(fmt, ...))
+  end
 end
 
 local function logWarn(fmt, ...)
@@ -1585,19 +1596,94 @@ function RD.FindSafePath(sideId, fromCoord, toCoord)
   }
 end
 
-RD._PlayerOverlayMarks = RD._PlayerOverlayMarks or {}
+RD._PlayerBaseMarks = RD._PlayerBaseMarks or {}
+RD._PlayerRaasMarks = RD._PlayerRaasMarks or {}
+
+function RD.DrawPlayerRaasOverlay()
+  if not (trigger and trigger.action) then return end
+  for _, id in ipairs(RD._PlayerRaasMarks or {}) do
+    pcall(function() trigger.action.removeMark(id) end)
+  end
+  RD._PlayerRaasMarks = {}
+  if RD.CONFIG.PLAYER_F10_OVERLAY_ENABLED == false or RD.CONFIG.DRAW_RAAS_GRID ~= false then return end
+
+  local function nextRaasMarkId()
+    RD._NextMarkId = (RD._NextMarkId or 90000) + 1
+    table.insert(RD._PlayerRaasMarks, RD._NextMarkId)
+    return RD._NextMarkId
+  end
+
+  -- Fog-of-War RAAS battles per coalition (only when global debug RAAS grid is OFF)
+  for _, z in ipairs(RD.ZoneList or {}) do
+    local raas = z._raasGrid
+    if raas and raas.chain and #raas.chain > 0 then
+      local atkZ = z.attackerName and RD.Zones[z.attackerName]
+      local defSide = z.owner
+      local atkSide = atkZ and atkZ.owner
+      for _, sideId in ipairs({ coalition.side.BLUE, coalition.side.RED }) do
+        if sideId == defSide or sideId == atkSide then
+          local sideRing = (sideId == coalition.side.BLUE)
+            and { 0.22, 0.62, 1.0, 0.95 }
+            or  { 1.0, 0.25, 0.25, 0.95 }
+          local sideFill = (sideId == coalition.side.BLUE)
+            and { 0.22, 0.62, 1.0, 0.20 }
+            or  { 1.0, 0.25, 0.25, 0.20 }
+
+          local prevVisible = nil
+          for _, cell in ipairs(raas.chain) do
+            local isOwnMain = (cell.role == "DEF_MAIN" and sideId == defSide)
+                           or (cell.role == "ATK_MAIN" and sideId == atkSide)
+            local isEnemyMain = (cell.role == "DEF_MAIN" and sideId ~= defSide)
+                             or (cell.role == "ATK_MAIN" and sideId ~= atkSide)
+            local visible = isOwnMain or ((not isEnemyMain) and (cell.owner == sideId or cell.contested))
+            if visible and cell.coord then
+              if prevVisible and prevVisible.coord then
+                pcall(function()
+                  trigger.action.lineToAll(sideId, nextRaasMarkId(), prevVisible.coord:GetVec3(), cell.coord:GetVec3(), sideRing, 1, true)
+                end)
+              end
+              local ring = cell.contested and { 1.0, 0.72, 0.12, 0.98 } or sideRing
+              local fill = cell.contested and { 1.0, 0.72, 0.12, 0.22 } or sideFill
+              local rad  = isOwnMain and 360 or 320
+              pcall(function()
+                trigger.action.circleToAll(sideId, nextRaasMarkId(), cell.coord:GetVec3(), rad, ring, fill, 1, true)
+              end)
+              if isOwnMain and raas.tickets then
+                local myTix = raas.tickets[sideId] or 0
+                local enSide = (sideId == coalition.side.BLUE) and coalition.side.RED or coalition.side.BLUE
+                local enTix = raas.tickets[enSide] or 0
+                local lbl = string.format("RAAS [%d vs %d]", myTix, enTix)
+                pcall(function()
+                  trigger.action.textToAll(sideId, nextRaasMarkId(), cell.coord:GetVec3(), { 1, 1, 1, 0.95 }, { 0.08, 0.08, 0.08, 0.65 }, 10, true, lbl)
+                end)
+              elseif cell.contested then
+                pcall(function()
+                  trigger.action.textToAll(sideId, nextRaasMarkId(), cell.coord:GetVec3(), { 1, 0.85, 0.2, 0.98 }, { 0.08, 0.08, 0.08, 0.65 }, 10, true, "CONFLICT")
+                end)
+              end
+              prevVisible = cell
+            end
+          end
+        end
+      end
+    end
+  end
+end
 
 function RD.DrawPlayerTacticalOverlay()
   if not (trigger and trigger.action) then return end
-  for _, id in ipairs(RD._PlayerOverlayMarks or {}) do
+  for _, id in ipairs(RD._PlayerBaseMarks or {}) do
     pcall(function() trigger.action.removeMark(id) end)
   end
-  RD._PlayerOverlayMarks = {}
-  if RD.CONFIG.PLAYER_F10_OVERLAY_ENABLED == false then return end
+  RD._PlayerBaseMarks = {}
+  if RD.CONFIG.PLAYER_F10_OVERLAY_ENABLED == false then
+    RD.DrawPlayerRaasOverlay()
+    return
+  end
 
   local function nextPlayerMarkId()
     RD._NextMarkId = (RD._NextMarkId or 90000) + 1
-    table.insert(RD._PlayerOverlayMarks, RD._NextMarkId)
+    table.insert(RD._PlayerBaseMarks, RD._NextMarkId)
     return RD._NextMarkId
   end
 
@@ -1606,17 +1692,14 @@ function RD.DrawPlayerTacticalOverlay()
     if (z.owner == coalition.side.BLUE or z.owner == coalition.side.RED) and z.coord then
       local ring, fill, lineType
       if z.state == "ASSAULT" or z.state == "THREATENED" then
-        -- Red: under active attack / threatened
         ring     = { 1.0, 0.14, 0.14, 0.95 }
         fill     = { 1.0, 0.14, 0.14, 0.14 }
         lineType = 1
       elseif z.lowSupply or z.samDamaged or z.state == "REPAIRING" or z.state == "RESUPPLY" then
-        -- Amber: needs attention (low supply, damaged SAM, repairing)
         ring     = { 1.0, 0.72, 0.10, 0.95 }
         fill     = { 1.0, 0.72, 0.10, 0.12 }
         lineType = 2
       elseif z.state == "BUILD" or z.activeBuild ~= nil then
-        -- Green: actively building / producing / upgrading
         ring     = { 0.18, 0.88, 0.42, 0.88 }
         fill     = { 0.18, 0.88, 0.42, 0.09 }
         lineType = 1
@@ -1650,64 +1733,8 @@ function RD.DrawPlayerTacticalOverlay()
     end
   end
 
-  -- 3) Fog-of-War RAAS battles per coalition (only when global debug RAAS grid is OFF)
-  if RD.CONFIG.DRAW_RAAS_GRID == false then
-    for _, z in ipairs(RD.ZoneList or {}) do
-      local raas = z._raasGrid
-      if raas and raas.chain and #raas.chain > 0 then
-        local atkZ = z.attackerName and RD.Zones[z.attackerName]
-        local defSide = z.owner
-        local atkSide = atkZ and atkZ.owner
-        for _, sideId in ipairs({ coalition.side.BLUE, coalition.side.RED }) do
-          if sideId == defSide or sideId == atkSide then
-            local sideRing = (sideId == coalition.side.BLUE)
-              and { 0.22, 0.62, 1.0, 0.95 }
-              or  { 1.0, 0.25, 0.25, 0.95 }
-            local sideFill = (sideId == coalition.side.BLUE)
-              and { 0.22, 0.62, 1.0, 0.20 }
-              or  { 1.0, 0.25, 0.25, 0.20 }
-
-            local prevVisible = nil
-            for idx, cell in ipairs(raas.chain) do
-              local isOwnMain = (cell.role == "DEF_MAIN" and sideId == defSide)
-                             or (cell.role == "ATK_MAIN" and sideId == atkSide)
-              local isEnemyMain = (cell.role == "DEF_MAIN" and sideId ~= defSide)
-                               or (cell.role == "ATK_MAIN" and sideId ~= atkSide)
-              -- Show own Main, own captured nodes, and active contested node; hide unexplored enemy nodes & enemy Main
-              local visible = isOwnMain or ((not isEnemyMain) and (cell.owner == sideId or cell.contested))
-              if visible and cell.coord then
-                if prevVisible and prevVisible.coord then
-                  pcall(function()
-                    trigger.action.lineToAll(sideId, nextPlayerMarkId(), prevVisible.coord:GetVec3(), cell.coord:GetVec3(), sideRing, 1, true)
-                  end)
-                end
-                local ring = cell.contested and { 1.0, 0.72, 0.12, 0.98 } or sideRing
-                local fill = cell.contested and { 1.0, 0.72, 0.12, 0.22 } or sideFill
-                local rad  = isOwnMain and 360 or 320
-                pcall(function()
-                  trigger.action.circleToAll(sideId, nextPlayerMarkId(), cell.coord:GetVec3(), rad, ring, fill, 1, true)
-                end)
-                if isOwnMain and raas.tickets then
-                  local myTix = raas.tickets[sideId] or 0
-                  local enSide = (sideId == coalition.side.BLUE) and coalition.side.RED or coalition.side.BLUE
-                  local enTix = raas.tickets[enSide] or 0
-                  local lbl = string.format("RAAS [%d vs %d]", myTix, enTix)
-                  pcall(function()
-                    trigger.action.textToAll(sideId, nextPlayerMarkId(), cell.coord:GetVec3(), { 1, 1, 1, 0.95 }, { 0.08, 0.08, 0.08, 0.65 }, 10, true, lbl)
-                  end)
-                elseif cell.contested then
-                  pcall(function()
-                    trigger.action.textToAll(sideId, nextPlayerMarkId(), cell.coord:GetVec3(), { 1, 0.85, 0.2, 0.98 }, { 0.08, 0.08, 0.08, 0.65 }, 10, true, "CONFLICT")
-                  end)
-                end
-                prevVisible = cell
-              end
-            end
-          end
-        end
-      end
-    end
-  end
+  -- 3) Refresh Fog-of-War RAAS layer
+  RD.DrawPlayerRaasOverlay()
 end
 
 function RD.UpdateMapLabels()
@@ -3364,7 +3391,7 @@ function RD.SaveState(reason)
     data.supplyMissions = activeConvoys
 
     local liveUnits = {}
-    if coalition and coalition.getGroups then
+    if RD.CONFIG.SAVE_LIVE_UNITS_SNAPSHOT ~= false and coalition and coalition.getGroups then
       local catMap = {
         [0] = "AIR",
         [1] = "HELI",
@@ -3667,8 +3694,8 @@ function RD.BuildTICRAASGrid(attacker, target, orderedLanes, offsetLateral)
       end
     end
 
-    -- 3) Light scenery/urban clutter check (avoid spawning nodes buried in dense city blocks)
-    if world and world.searchObjects and Object and Object.Category and Object.Category.SCENERY then
+    -- 3) Light scenery/urban clutter check (skip already-penalized steep/off-road cells to save C-API calls)
+    if score > -30 and world and world.searchObjects and Object and Object.Category and Object.Category.SCENERY then
       local sceneryCount = 0
       pcall(function()
         world.searchObjects(Object.Category.SCENERY, {
@@ -3794,6 +3821,7 @@ end
 -- Fast one-shot LOS & elevation terrain scanner for each RAAS node (~96 land.isVisible calls total, <2 ms)
 function RD.ScanRAASNodePositions(raas, defSide, atkSide)
   if not (raas and raas.chain and #raas.chain >= 2 and land and land.isVisible and land.getHeight) then return end
+  if raas._losScanned then return end
 
   local function eyeVec3(coord, heightOffset)
     local h = land.getHeight({ x = coord.x, y = coord.z }) or 0
@@ -3861,12 +3889,19 @@ function RD.ScanRAASNodePositions(raas, defSide, atkSide)
       [atkSide] = findBestOverwatch(cell.coord, hdgToAtk, cell.coord, atkRadii, atkAngles),
     }
   end
-  logInfo("RAAS LOS terrain scan complete for %d chain nodes (defense + attack overwatch cached)", n)
+  raas._losScanned = true
+  logDebug("RAAS LOS terrain scan complete for %d chain nodes (defense + attack overwatch cached)", n)
 end
 
-function RD.DrawTICRAASGrid(attacker, target, raas)
+function RD.DrawTICRAASGrid(attacker, target, raas, forceRedraw)
+  local now = (timer and timer.getTime) and timer.getTime() or 0
+  local minSec = RD.CONFIG.RAAS_REDRAW_MIN_SEC or 16
+  if (not forceRedraw) and target and target._lastRaasDrawTime and (now - target._lastRaasDrawTime) < minSec then
+    return
+  end
+  if target then target._lastRaasDrawTime = now end
   RD.ClearTICRAASMarks(target)
-  if RD.DrawPlayerTacticalOverlay then pcall(RD.DrawPlayerTacticalOverlay) end
+  if RD.DrawPlayerRaasOverlay then pcall(RD.DrawPlayerRaasOverlay) end
   if RD.CONFIG.DRAW_RAAS_GRID == false then return end
   if not (raas and trigger and trigger.action) then return end
 
@@ -3973,7 +4008,8 @@ function RD.StopTICRAASBattle(target)
     target._raasArty = nil
   end
   target._raasGrid = nil
-  if RD.DrawPlayerTacticalOverlay then pcall(RD.DrawPlayerTacticalOverlay) end
+  target._lastRaasDrawTime = nil
+  if RD.DrawPlayerRaasOverlay then pcall(RD.DrawPlayerRaasOverlay) end
 end
 
 function RD.StartTICRAASBattle(attacker, target, raas, resolveBattle)
@@ -4016,7 +4052,7 @@ function RD.StartTICRAASBattle(attacker, target, raas, resolveBattle)
     local total = raas.ticketsTotal or ((RD.CONFIG.RAAS_INITIAL_TICKETS or 200) * 2)
     raas.tickets[loserSide]  = curLoser - actual
     raas.tickets[winnerSide] = math.min(total, (raas.tickets[winnerSide] or 0) + actual)
-    logInfo("RAAS TICKETS [%s -> %s] %s -%d -> %s (BLUE=%d RED=%d / %d) reason=%s",
+    logDebug("RAAS TICKETS [%s -> %s] %s -%d -> %s (BLUE=%d RED=%d / %d) reason=%s",
       attacker.name, target.name, sideName(loserSide), actual, sideName(winnerSide),
       raas.tickets[coalition.side.BLUE] or 0, raas.tickets[coalition.side.RED] or 0, total, tostring(reason or ""))
     if (raas.tickets[loserSide] or 0) <= 0 then
@@ -4228,7 +4264,7 @@ function RD.StartTICRAASBattle(attacker, target, raas, resolveBattle)
         if Unit and Unit.getDescByName then
           local okD, desc = pcall(Unit.getDescByName, utype)
           local spdMax = (okD and desc and desc.speedMax) or nil
-          logInfo("RAAS IFT unit check: tpl=%s type=%s speedMax=%s", tostring(iftTpl), tostring(utype), tostring(spdMax))
+          logDebug("RAAS IFT unit check: tpl=%s type=%s speedMax=%s", tostring(iftTpl), tostring(utype), tostring(spdMax))
           if okD and desc and (desc.speedMax == nil or desc.speedMax <= 0.1) then
             immobile = true
           end
@@ -4463,7 +4499,7 @@ function RD.StartTICRAASBattle(attacker, target, raas, resolveBattle)
         return true
       end
       RD.ScanRAASNodePositions(raas, target.owner, attacker.owner)
-      RD.DrawTICRAASGrid(attacker, target, raas)
+      RD.DrawTICRAASGrid(attacker, target, raas, true)
     end
     -- Check Main capture victory
     if (force.side == attacker.owner and nodeIdx == 1)
@@ -7649,8 +7685,9 @@ function RD.Start()
   RD.BuildNavmesh()
   RD.UpdateFrontlineHops()
 
-  -- Second pass: initialize zone statics, airbase AIRWINGs, near-front BRIGADEs (hop <= 1), and defenses/upgrades
-  for _, z in ipairs(RD.ZoneList) do
+  -- Second pass: hydrate AIRBASEs synchronously so players/airwings are live immediately,
+  -- then stagger FOB/FARP/CITY zones in small batches (prevents Dedicated Server load freeze)
+  local function hydrateZone(z)
     local sz = saved and saved.zones and saved.zones[z.name]
     if z.owner == coalition.side.BLUE or z.owner == coalition.side.RED then
       RD.HandOverZone(z, z.owner, sz and sz.stock or nil)
@@ -7677,12 +7714,48 @@ function RD.Start()
     end
   end
 
-  RD.RecomputeSideBonuses()
-  RD.UpdateNavmesh()
-  RD.UpdateMapLabels()
+  local deferredZones = {}
+  for _, z in ipairs(RD.ZoneList) do
+    if z.kind == "AIRBASE" then
+      hydrateZone(z)
+    elseif z.owner == coalition.side.BLUE or z.owner == coalition.side.RED then
+      table.insert(deferredZones, z)
+    end
+  end
 
-  if saved and saved.missions and RD.Missions and RD.Missions.Restore then
-    RD.Missions.Restore(saved.missions)
+  local function finalizeStartupHydration()
+    RD.RecomputeSideBonuses()
+    RD.UpdateNavmesh()
+    RD.UpdateMapLabels()
+    if saved and saved.missions and RD.Missions and RD.Missions.Restore then
+      RD.Missions.Restore(saved.missions)
+    end
+    logInfo("Staggered startup hydration complete (%d deferred zones restored).", #deferredZones)
+  end
+
+  local batchSize = RD.CONFIG.STARTUP_HYDRATE_BATCH_SIZE or 6
+  local stepSec   = RD.CONFIG.STARTUP_HYDRATE_STEP_SEC or 0.25
+  if #deferredZones > 0 and timer and timer.scheduleFunction then
+    local idx = 1
+    local function hydrateNextBatch()
+      local stopIdx = math.min(#deferredZones, idx + batchSize - 1)
+      for i = idx, stopIdx do
+        pcall(hydrateZone, deferredZones[i])
+      end
+      idx = stopIdx + 1
+      if idx <= #deferredZones then
+        return timer.getTime() + stepSec
+      else
+        pcall(finalizeStartupHydration)
+        return nil
+      end
+    end
+    timer.scheduleFunction(hydrateNextBatch, nil, timer.getTime() + stepSec)
+  else
+    for _, z in ipairs(deferredZones) do
+      hydrateZone(z)
+    end
+    finalizeStartupHydration()
   end
 
   -- 7. Start single global economy heartbeat, web command poll & graceful 3h session restart watcher
