@@ -1,56 +1,107 @@
-# RealismoDinamico 1.0 — Event-Driven Frontline Campaign (MOOSE + TIC)
+# RealismoDinamico 1.0 (`RDDCS`) — Dynamic Frontline Campaign for DCS World
 
-Event-driven dynamic frontline campaign layer for DCS World (`RealismoDinamico1.0.miz`), built on **MOOSE** and **Troops in Contact (`TIC_v1_1_campaign.lua`)**.
+An event-driven, persistent dynamic campaign for **DCS World (Caucasus)** built on **MOOSE**, **Troops in Contact (`TIC_v1_1_campaign.lua`)**, and **AIEN v1.5**, featuring Squad-style mechanized **RAAS** ground battles with a zero-sum finite ticket pool, realistic per-coalition SAM threat routing, Client-safe parked squadron statics, coalition-scoped Fog-of-War F10 indicators, and a live **TacMap C4ISR** web dashboard.
 
-## Load Order in Mission Editor (`TRIGGER START`)
+---
 
-1. `Moose.lua` (already bundled in `RealismoDinamico1.0.miz`)
-2. `TIC_v1_1_campaign.lua` (patched TIC v1.1; auto-initializes cleanly with 0 pre-placed `TIC` groups)
-3. `RD_JSON.lua` (zero-dependency Lua 5.1 JSON encoder/decoder)
-4. `RD_Campaign.lua` (campaign layer; auto-starts 3 s after mission start)
-5. `RD_Missions.lua` (unified player mission board, F10/mark commands, helo sabotage & AI `AUFTRAG` fallback)
+## Key Features
 
-> [!WARNING]
-> **Persistence (`io` / `lfs` / `os`):** JSON save/load requires `io`, `lfs`, and `os` to be desanitized in `<DCS Install>/Scripts/MissionScripting.lua` (and on any dedicated server). Desanitizing those modules gives **all** DCS missions file-system access—only run trusted missions. If `io` or `lfs` is nil, `RD_Campaign.lua` logs one warning and runs cleanly with persistence disabled.
+### 1. Squad-Style Mechanized RAAS Combat (Zero-Sum Finite Tickets)
+- **Terrain-Aware 6-Node Chains:** Each frontline assault builds a 6-node chain (`DEF MAIN` → 4 intermediate nodes → `ATK MAIN`) scored by slope, road proximity, water avoidance, and urban density.
+- **Dual Mechanized Squads + Artillery:** Both sides deploy `ATTACK` and `DEFEND` mechanized `IFV + IFT` squads that advance, dismount infantry to capture/fight, re-embark, and are backed by Main-base **AIEN** artillery batteries (`B/R // ARTY`) plus automated `CAS` dispatch.
+- **Zero-Sum Finite Ticket Pool (`400` total — `200` BLUE vs `200` RED):** Designed for **1.5–2.5 hour** battles where `BLUE + RED = 400` at all times:
+  - Destroyed IFV: **10 tickets** (`15` if infantry embarked) transferred loser → killer.
+  - Destroyed IFT squad: **5 tickets** transferred loser → killer.
+  - Node capture: **5 tickets** (neutral) / **15 tickets** (enemy) transferred.
+  - Territory bleed: **0.5 tickets/min** per intermediate node advantage.
+  - Victory on enemy **Main capture** or reducing enemy tickets to **0**.
 
-## Frontline State Machine
+### 2. Economy v3, Logistics & Graceful 3-Hour Restart
+- **20k / 60k Scale (`SAVE_VERSION = 3`):** 5-minute economy heartbeat (`800/tick` base, `2,000/tick` city, `20,000` max base supply, `60,000` Export Pool), helicopter-only logistics (`HELOTRANSPORT`, `3,500` batch), `10,000` main assault cost, 3 unified zone upgrades (`3,000 / 4,500 / 6,000`), and anti-snowball loss compensation.
+- **Integrated Air Defense (SAMs):** Tiered `SSAM / MSAM / LSAM` (`2,500 / 5,000 / 10,000`) with supply-driven `SAM_REPAIR`.
+- **Graceful 3-Hour Session Drain (`Flag 9999`):** Broadcasts warnings (`15 min`, `5 min`), stops new battles at `3 h`, waits for active RAAS fights to conclude, saves JSON (`scheduled_3h_restart`), and triggers User Flag `9999 = 1` for Mission Editor `LOAD MISSION`.
 
-- **Attacker:** `IDLE -> BUILD -> STAGING -> ASSAULT -> (WON -> HANDOVER) | (LOST -> RETREATING) -> COOLDOWN -> IDLE`
-- **Target:** `IDLE -> THREATENED -> ASSAULT -> REPAIRING | CAPTURED`
+### 3. Air Operations, Realistic SAM Navmesh & Parked Statics
+- **11 Caucasus Airbases:** Per-airbase squadron allocations (`AIRBASE_SQUADRONS`) with automatic coalition template swap on capture, launch staggering (`45 s`), concurrent sortie caps (`3`), and runway congestion protection.
+- **Per-Coalition SAM Navmesh:**
+  - **BLUE:** NASAMS (`15 km`) / MIM-23 Hawk (`45 km`) / MIM-104 Patriot (`75 km`).
+  - **RED:** SA-6 Kub (`21 km`) / SA-11 Buk (`49 km`) / S-300PS (`72 km`).
+  - Feeds `RD.IsCoordUnderEnemySAM()` and `RD.FindSafePath()` so non-SEAD sorties avoid lethal WEZs until SEAD clears them.
+- **Visible Parked Squadron Statics:** Populates outer apron spots (up to `8/base`, excluding all `Client`/`Player` parking IDs & `45 m` buffers and reserving `4` runway-adjacent spots for AI hot launches). Syncs live with `AIRWING` launch/return and deducts real squadron stock if destroyed on the tarmac.
 
-1. One global economy heartbeat (`RD.CONFIG.HEARTBEAT_SEC = 45 s`) adds supply (`CITY` zones apply `CITY_INCOME_MULTIPLIER = 1.5`), advances `BUILD`/`REPAIRING`/`COOLDOWN`, updates frontline hop modes (`Normal` / `Supply` / `Export`) and rear throttling, and selects at most 1 attack per side per tick from `IDLE` frontline (`hop == 0`) zones.
-2. `BUILD` produces 3 convoys sequentially (`BRIGADE:AddAssetToPlatoon` + `AUFTRAG:NewONGUARD(stagingCoord)` via `chief.commander:AddMission`).
-3. Convoy arrival is tracked event-driven via `mission:OnAfterExecuting` (with `OnAfterFailed` safety). Once all 3 resolve, convoy groups are removed and `RD.LaunchTIC` spawns Blue & Red `TIC` formations from `B/R // TIC` templates.
-4. `WatchStrength(0.35)` resolves the clash event-driven:
-   - **Attacker wins:** target `OPSZONE` capture veto is lifted (`_allowCampaignCapture = true`), `HandOverZone` swaps the warehouse static (`warehouse-1` with new side's `country`) and `LEGION` (`AIRWING` or `BRIGADE`), and survivors stay as garrison.
-   - **Defender wins:** if `WIPE_ON_DEFENDER_WIN = true`, target defense formation is wiped and target enters `REPAIRING`; attacker retreats and a one-shot timer (`RETREAT_CLEANUP_SEC`) calls `GLSCO.battle:RemoveFormation`.
+### 4. Unified Player-Priority Mission Board (`RD_Missions.lua`)
+- Generates `CAP`, `SEAD`, `STRIKE`, `CAS`, and `RESUPPLY` missions (`10` max/side).
+- **10-Minute Player Priority:** Players accept via F10 radio menu or F10 map markers (`list`, `accept:<id>`, `join:<id>`, `abort`) and earn supply rewards (`+2,500` to `+4,500`). Unclaimed missions fall back to AI after 10 min (max `2` AI dispatches/tick/side, paying supply sortie costs with `0` free reward).
 
-## Persistence Schema (`version: 1`)
+### 5. Fog-of-War Player F10 Overlay & TacMap C4ISR (`web/`)
+- **Coalition-Scoped Player F10 Overlay:** Strictly per-coalition (zero enemy intel leaked):
+  - Friendly base status rings (no text clutter): **Red** (under attack), **Amber** (low supply / damaged SAM / repairing), **Green** (building/upgrading).
+  - Dashed live logistics flow lines (`Origin → Destination`) for friendly transfers.
+  - Fog-of-War RAAS chains (own Main + tickets, own captured nodes, active `CONFLICT`; enemy Main hidden).
+- **F10 Debug Master Toggle:** `Campaign Debug → Toggle F10 Debug Drawings (ON/OFF)` instantly clears/restores all debug overlays.
+- **Live TacMap (`web/server.py`):** Zero-dependency Python HTTP server with Caucasus vector terrain/roads, live SAM rings, RAAS ticket cards, and two-way command bridge.
 
-Saved atomically (`.tmp` → `os.remove` → `os.rename`) to `lfs.writedir() .. "Missions/Saves/RealismoDinamico_RealismoDinamico1_0.json"` on every state transition/capture, every `SAVE_EVERY_N_TICKS` heartbeats, and on `EVENTS.MissionEnd`. Corrupt/mismatched files are preserved as `.bak` and the campaign starts fresh.
+---
 
-```json
-{
-  "version": 1,
-  "economyTime": 540,
-  "zones": {
-    "Kutaisi": {
-      "owner": 2,
-      "supply": 125.5,
-      "state": "IDLE",
-      "epoch": 3,
-      "repairProgress": 0,
-      "cooldownRemaining": 0,
-      "stock": { "B // CAP": 6 }
-    }
-  }
-}
+## Repository Structure
+
+```text
+<Saved Games>\DCS*\Missions\RealismoDinamico\
+├── RealismoDinamico1.0.miz     # Caucasus mission (embeds portable run_all.lua)
+├── run_all.lua                 # Portable loader using lfs.writedir()
+├── RD_Campaign.lua             # Core campaign, economy, RAAS, Navmesh, parked statics & FoW overlay
+├── RD_Missions.lua             # Unified player/AI mission board & F10/marker interface
+├── RD_JSON.lua                 # Zero-dependency Lua 5.1 JSON encoder/decoder
+├── TIC_v1_1_campaign.lua       # Patched Troops in Contact v1.1
+├── AIEN.lua                    # Ground AI suppression, reactions & artillery v1.5
+├── web/                        # TacMap C4ISR server (server.py) & UI (static/index.html)
+├── sim2d/                      # 2D Caucasus map data & tactical sandbox
+├── tests/                      # Lua unit tests (test_json.lua)
+├── tools/                      # Log analyzer (log_report.py) & economy simulator
+└── docs/                       # TIMER_BUDGET.md, TIC_PATCHES.md, WORKSTREAMS.md
 ```
 
-In-flight attack states (`BUILD`, `STAGING`, `ASSAULT`, `RETREATING`) normalize to `COOLDOWN`, and `THREATENED` normalizes to `IDLE` on load.
+---
 
-## Documentation & Tests
+## Quick Start (Dev PC & Dedicated Server)
 
+### 1. Prerequisites
+- **DCS World** or **DCS Dedicated Server** (Caucasus).
+- Desanitize `io`, `lfs`, and `os` in `<DCS Install>\Scripts\MissionScripting.lua` to enable JSON campaign persistence.
+  > [!WARNING]
+  > Desanitizing `MissionScripting.lua` grants file-system access to all missions loaded by that DCS instance. Only run trusted missions.
+
+### 2. Install on Dedicated Server (`main` — Stable)
+Clone the stable `main` branch directly into your DCS `Saved Games` Missions folder:
+```powershell
+cd "$env:USERPROFILE\Saved Games\DCS.server\Missions"
+git clone -b main https://github.com/LEUXIS/RDDCS.git RealismoDinamico
+```
+Load `RealismoDinamico\RealismoDinamico1.0.miz` in the server mission list. Campaign saves live outside the repo in `<Saved Games>\DCS.server\Missions\Saves\`, so updates never overwrite campaign progress:
+```powershell
+cd "$env:USERPROFILE\Saved Games\DCS.server\Missions\RealismoDinamico"
+git pull origin main
+```
+
+### 3. Run the Live TacMap Dashboard (Optional)
+```powershell
+python web/server.py --port 8080
+```
+Auto-detects `<Saved Games>\DCS*` (or override via `DCS_SAVED_GAMES` env var). Open `http://localhost:8080`.
+
+### 4. Development Workflow & Tests
+- Work on **`develop`**, test locally, then merge `develop → main` and tag releases (`v1.x.x`).
+- Verify syntax and JSON tests before committing:
+```powershell
+luac -p RD_Campaign.lua
+luac -p RD_Missions.lua
+luac -p run_all.lua
+lua tests/test_json.lua
+```
+
+---
+
+## Documentation
 - [docs/TIMER_BUDGET.md](docs/TIMER_BUDGET.md) — Complete timer/scheduler inventory.
-- [docs/TIC_PATCHES.md](docs/TIC_PATCHES.md) — Documentation of `-- CAMPAIGN PATCH` (a)–(e) in `TIC_v1_1_campaign.lua`.
-- `lua tests/test_json.lua` — Standalone Lua unit test for `RD_JSON.lua`.
+- [docs/TIC_PATCHES.md](docs/TIC_PATCHES.md) — Patched TIC v1.1 notes.
+- [docs/WORKSTREAMS.md](docs/WORKSTREAMS.md) — Engineering workstreams & architecture notes.
