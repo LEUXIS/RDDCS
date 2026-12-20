@@ -139,9 +139,20 @@ local function setupSideCTLD(side)
                   or (side == coalition.side.BLUE and "B // IFV" or "R // IFV")
   local ssamTpl = (RD.Templates and RD.Templates.sam  and RD.Templates.sam[side] and RD.Templates.sam[side][1])
                   or (side == coalition.side.BLUE and "B  //  SSAM" or "R // SSAM")
-  local supplyTpl = iftTpl -- temporary marker group destroyed immediately upon supply delivery
+  -- [RD] Supply crates MUST use a dedicated template distinct from iftTpl: MOOSE's
+  -- CTLD:GetGenericCargoObjectFromGroupName() resolves Cargo_Troops before Cargo_Crates
+  -- and caches by template, so sharing iftTpl made every supply crate resolve to
+  -- "Infantry Squad (IFT)" (spawned combat infantry and never added supply).
+  local supplyTpl = RD.CTLD.CONFIG.SUPPLY_CRATE_TPL and RD.CTLD.CONFIG.SUPPLY_CRATE_TPL[side]
+  if not supplyTpl then
+    supplyTpl = (side == coalition.side.BLUE) and "B // TIC!FORMATION#SGT" or "R // TIC!FORMATION#SGT"
+  end
 
   local tplGroups = _DATABASE and _DATABASE.Templates and _DATABASE.Templates.Groups or {}
+  if supplyTpl == iftTpl or supplyTpl == ifvTpl or supplyTpl == ssamTpl then
+    logWarn("Supply crate template for %s collides with another CTLD cargo (%s); supply crates disabled.", sName, tostring(supplyTpl))
+    supplyTpl = nil
+  end
 
   if tplGroups[iftTpl] then
     ctld:AddTroopsCargo("Infantry Squad (IFT)", { iftTpl }, CTLD_CARGO.Enum.TROOPS, 4, 90)
@@ -161,8 +172,10 @@ local function setupSideCTLD(side)
     logWarn("Missing CTLD SSAM template for %s: %s", sName, tostring(ssamTpl))
   end
 
-  if tplGroups[supplyTpl] then
+  if supplyTpl and tplGroups[supplyTpl] then
     ctld:AddCratesCargo("Supply Crate (+2000)", { supplyTpl }, CTLD_CARGO.Enum.VEHICLE, 1, 1500)
+  else
+    logWarn("Missing CTLD supply crate template for %s: %s (supply crates disabled)", sName, tostring(supplyTpl))
   end
 
   -- Register every campaign zone as a LOAD zone (active only when owned by this coalition)
@@ -244,8 +257,8 @@ local function setupSideCTLD(side)
   end
 
   ctld:__Start(5)
-  logInfo("Initialized Ops.CTLD for %s (IFT=%s, IFV=%s, SSAM=%s, zones=%d)",
-    sName, tostring(iftTpl), tostring(ifvTpl), tostring(ssamTpl), #(RD.ZoneList or {}))
+  logInfo("Initialized Ops.CTLD for %s (IFT=%s, IFV=%s, SSAM=%s, SUPPLY=%s, zones=%d)",
+    sName, tostring(iftTpl), tostring(ifvTpl), tostring(ssamTpl), tostring(supplyTpl), #(RD.ZoneList or {}))
   return ctld
 end
 
@@ -274,11 +287,13 @@ end
 
 function RD.CTLD.ExportState()
   local out = {}
+  local live = {} -- [RD] compact in place so dead entries are not re-scanned on every save
   for _, entry in ipairs(RD.CTLD.Deployed or {}) do
     local grp = entry.groupName and GROUP:FindByName(entry.groupName)
     if grp and grp:IsAlive() then
       local c = grp:GetCoordinate()
       if c then
+        table.insert(live, entry)
         table.insert(out, {
           side    = entry.side,
           kind    = entry.kind,
@@ -290,6 +305,7 @@ function RD.CTLD.ExportState()
       end
     end
   end
+  RD.CTLD.Deployed = live
   return out
 end
 

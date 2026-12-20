@@ -41,6 +41,16 @@ An event-driven, persistent dynamic campaign for **DCS World (Caucasus)** built 
 - **F10 Debug Master Toggle:** `Campaign Debug → Toggle F10 Debug Drawings (ON/OFF)` instantly clears/restores all debug overlays.
 - **Live TacMap (`web/server.py`):** Zero-dependency Python HTTP server with Caucasus vector terrain/roads, live SAM rings, RAAS ticket cards, and two-way command bridge.
 
+### 6. Live Radio (`RD_Radio.lua`), AI Ground Commander & GCI/AWACS (`SkyEye`)
+- **SkyEye (`dharmab/skyeye`) — Interactive Voice GCI/AWACS:** Two-way SRS voice GCI/AWACS (`PICTURE`, `BOGEY DOPE`, `DECLARE`, `VECTOR`, etc.). Active for **BLUE** only under callsign **Focus** on **251.0 AM** and **30.0 FM**.
+- **HoundTTS (`RD_Radio.lua`, `provider=piper`) — Automated Campaign & AI Radio:**
+  - **AWACS (`251.0 AM`, BLUE=`Overlord`, RED=`Magic`):** Slot welcome, TIC assault/capture/repel alerts, and SAM destroyed/suppressed callouts.
+  - **GROUND (`124.0 AM`, BLUE=`Axeman`, RED=`Uzi`):** Staging/resupply convoy departures, convoy arrivals/losses, base infrastructure hits, and live AI Commander replies (`radio_say`).
+- **Two-Way AI Ground & Logistics Commander (`tools/voice_bridge.py` + `tools/srs_capture.py`):**
+  - Connects to SRS (`127.0.0.1:5002`, External AWACS Mode) on **124.0 AM**, decodes pilot Opus audio via SRS `opus.dll` (`16 kHz` mono), transcribes via `whisper-server.exe` (`ggml-small.en.bin`), and queries local **Gemma 4 E4B** (`127.0.0.1:10100/inference/v1/chat/completions`, `reasoning_effort=none`) with live campaign state and tool calling (`launch_cap`, `repair_sam`, `transfer_supply`, `set_base_mode`).
+  - Writes actions + `radio_say` as one-shot JSON files in `RealismoDinamico_Commands.d/` for `RD_Campaign.lua` → `RD.Radio.Say()` → HoundTTS on **124.0 AM**.
+  - Launch on server: `powershell -ExecutionPolicy Bypass -File .\tools\start_voice_stack.ps1` (or `-Both` for BLUE + RED).
+
 ---
 
 ## Repository Structure
@@ -51,13 +61,15 @@ An event-driven, persistent dynamic campaign for **DCS World (Caucasus)** built 
 ├── run_all.lua                 # Portable loader using lfs.writedir()
 ├── RD_Campaign.lua             # Core campaign, economy, RAAS, Navmesh, parked statics & FoW overlay
 ├── RD_Missions.lua             # Unified player/AI mission board & F10/marker interface
+├── RD_CTLD.lua                 # MOOSE Ops.CTLD player helicopter logistics & deployment
+├── RD_Radio.lua                # HoundTTS / SRS live radio (251.0 AM AWACS, 124.0 AM Ground)
 ├── RD_JSON.lua                 # Zero-dependency Lua 5.1 JSON encoder/decoder
 ├── TIC_v1_1_campaign.lua       # Patched Troops in Contact v1.1
 ├── AIEN.lua                    # Ground AI suppression, reactions & artillery v1.5
 ├── web/                        # TacMap C4ISR server (server.py) & UI (static/index.html)
 ├── sim2d/                      # 2D Caucasus map data & tactical sandbox
 ├── tests/                      # Lua unit tests (test_json.lua)
-├── tools/                      # Log analyzer (log_report.py) & economy simulator
+├── tools/                      # Voice stack (voice_bridge.py, srs_capture.py, start_voice_stack.ps1), log_report.py & economy_sim.py
 └── docs/                       # TIMER_BUDGET.md, TIC_PATCHES.md, WORKSTREAMS.md
 ```
 
@@ -82,7 +94,6 @@ Load `RealismoDinamico\RealismoDinamico1.0.miz` in the server mission list. Camp
 cd "$env:USERPROFILE\Saved Games\DCS.server\Missions\RealismoDinamico"
 git pull origin main
 ```
-
 ### 3. Run the Live TacMap Dashboard (Optional)
 ```powershell
 python web/server.py --port 8080
@@ -105,3 +116,14 @@ lua tests/test_json.lua
 - [docs/TIMER_BUDGET.md](docs/TIMER_BUDGET.md) — Complete timer/scheduler inventory.
 - [docs/TIC_PATCHES.md](docs/TIC_PATCHES.md) — Patched TIC v1.1 notes.
 - [docs/WORKSTREAMS.md](docs/WORKSTREAMS.md) — Engineering workstreams & architecture notes.
+
+---
+
+## Frameworks, Modules & Inspirations
+- **[MOOSE Framework](https://github.com/FlightControl-Master/MOOSE):** Core DCS scripting foundation (`CHIEF`, `STRATEGO`, `OPSZONE`, `AIRWING`, `BRIGADE`, `Ops.CTLD`, `AUFTRAG`, `NAVMESH`).
+- **Fowl Engine:** Foundational dynamic frontline/campaign design reference.
+- **BSC (BSC Servers / Vector Strike):** Tactical frontline & C4ISR UI/UX inspiration.
+- **TIC (`TIC_v1_1_campaign.lua`):** Patched Troops in Contact ground engagement framework.
+- **AIEN v1.5 (`AIEN.lua`):** Ground AI suppression, reactions, initiative, and artillery fire missions.
+- **[HoundTTS](https://github.com/uriba107/HoundTTS):** Native C++ TTS-to-SRS radio transmission integration (`RD_Radio.lua`).
+- **[SkyEye](https://github.com/dharmab/skyeye):** Self-hosted interactive voice GCI/AWACS bot over SRS + Tacview (currently active on the server for **BLUE** under callsign **Focus** on `251.0 AM` and `30.0 FM`).

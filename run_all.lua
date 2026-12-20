@@ -12,6 +12,7 @@ local SCRIPTS = {
   "RD_Campaign.lua",
   "RD_Missions.lua",
   "RD_CTLD.lua",
+  "RD_Radio.lua",
 }
 
 for _, filename in ipairs(SCRIPTS) do
