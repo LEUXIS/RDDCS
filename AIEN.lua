@@ -43,6 +43,9 @@ Suggestion, ideas:
 --]]--
 
 --## GLOBAL GENERAL AIEN CONTENT TABLE
+-- [RD] single-load guard: run_all.lua loads AIEN from disk via dofile. Never wipe
+-- an already initialized instance (must run before AIEN = {} below).
+if RD and RD._AIENLoaded then return end
 AIEN                            = {}        -- don't change this
 
 -- ############################################################################################################
@@ -70,6 +73,7 @@ AIEN.config.AIEN_xcl_tag		= "XCL" 	-- string, global, case sensitive. Can be dyn
 AIEN.config.AIEN_zoneFilter     = ""    	-- string, global, case sensitive. Can be dynamically changed by other script or triggers, since it's a global variable. used as a text format without spaces or special characters. only letters and numbers allowed, i.e. "AIEN" will fit. If left nil, or void string like "", won't be used. Only groups inside the named trigger zone will be affected by AIEN script behaviors of reaction, dismount and suppression, and vice versa. If no trigger zone with the specific name is in the mission, then all the groups will use AIEN features.
 AIEN.config.message_feed        = false 	-- true/false. Disabled for RealismoDinamico to avoid radio/message spam
 AIEN.config.mark_on_f10_map     = true 	    -- true/false. If true, when an artillery fire mission is ongoing, a markpoint will appear on the map of the allied coalition to show the expected impact point
+AIEN.config.markOnF10LifeSec    = 300       -- [RD] seconds until fire-mission F10 marks are auto-removed (prevents unbounded mark buildup)
 AIEN.config.skill_action_const  = false     -- true/false. If true, AI available reactions types will be limited by the group average skill. If not, almost 2/3 of all available actions will be always be available regardless of the group skills
 AIEN.config.maxGroupInMovement  = 10        -- number, used to limit the maximum number of groups that can be in movement at the same time. If more than this number are in movement, the script will not allow new movements until one of them is finished. This is useful to avoid too many groups moving at the same time and causing performance issues.    
 
@@ -7447,6 +7451,43 @@ if not tblThreatsRange then
             ["detection"] = 0,
             ["threatmin"] = 50000,
         }, -- end of ["Scud_B"]
+        -- [RD] Currenthill ground packs used by RealismoDinamico (requiredModules). Without these entries
+        -- getRanges() returned nil threat for modded groups and AIEN skipped them as spotters / arty targets.
+        ["CH_BMD4"] =
+        {
+            ["attr"] = { [1] = 2, [5] = "IFV", [6] = "ATGM", [7] = "Infantry carriers", [8] = "Armored vehicles", [9] = "All", [10] = "Ground Units", [11] = "Ground Units Non Airdefence", [12] = "Armed ground units", [13] = "Vehicles", [14] = "Ground vehicles", [15] = "Armed vehicles", [16] = "AntiAir Armed Vehicles", [17] = "NonAndLightArmoredUnits", [18] = "LightArmoredUnits" },
+            ["threat"] = 4500,
+            ["detection"] = 0,
+            ["irsignature"] = 0.095,
+        }, -- end of ["CH_BMD4"]
+        ["CH_9M133"] =
+        {
+            ["attr"] = { [1] = 2, [5] = "ATGM", [6] = "Armored vehicles", [7] = "All", [8] = "Ground Units", [9] = "Ground Units Non Airdefence", [10] = "Armed ground units", [11] = "Vehicles", [12] = "Ground vehicles", [13] = "Armed vehicles", [14] = "NonAndLightArmoredUnits" },
+            ["threat"] = 5000,
+            ["detection"] = 5000,
+            ["threatmin"] = 100,
+        }, -- end of ["CH_9M133"]
+        ["CH_DSHK_HMG_UKR"] =
+        {
+            ["attr"] = { [1] = 2, [5] = "Artillery", [6] = "All", [7] = "Ground Units", [8] = "Ground Units Non Airdefence", [9] = "Armed ground units", [10] = "Vehicles", [11] = "Ground vehicles", [12] = "Armed vehicles", [13] = "NonAndLightArmoredUnits" },
+            ["threat"] = 1500,
+            ["detection"] = 1000,
+            ["threatmin"] = 30,
+        }, -- end of ["CH_DSHK_HMG_UKR"]
+        ["BTR-60"] =
+        {
+            ["attr"] = { [1] = 2, [5] = "APC", [6] = "Infantry carriers", [7] = "Armored vehicles", [8] = "All", [9] = "Ground Units", [10] = "Ground Units Non Airdefence", [11] = "Armed ground units", [12] = "Vehicles", [13] = "Ground vehicles", [14] = "Armed vehicles", [15] = "NonAndLightArmoredUnits", [16] = "LightArmoredUnits" },
+            ["threat"] = 2000,
+            ["detection"] = 0,
+            ["irsignature"] = 0.08,
+        }, -- end of ["BTR-60"]
+        ["CHAP_Atlet"] =
+        {
+            ["attr"] = { [1] = 2, [5] = "Unarmed vehicles", [6] = "All", [7] = "Ground Units", [8] = "Ground Units Non Airdefence", [9] = "NonAndLightArmoredUnits", [10] = "NonArmoredUnits", [11] = "Vehicles", [12] = "Ground vehicles", [13] = "Unarmed vehicles" },
+            ["threat"] = 0,
+            ["detection"] = 0,
+            ["irsignature"] = 0.05,
+        }, -- end of ["CHAP_Atlet"]
     } -- end of EMBD.tblThreatsRange.lua
 end
 
@@ -9895,7 +9936,13 @@ local function groupfireAtPoint(var)
                     txt = txt .. "\n" .. tostring(MGRS_string) .. "\n" .. tostring(LL_string)
 
                     markIdStart = markIdStart + 1
-                    trigger.action.markToCoalition(markIdStart, txt, vec3, group:getCoalition(), false, false)
+                    local markId = markIdStart
+                    trigger.action.markToCoalition(markId, txt, vec3, group:getCoalition(), false, false)
+                    -- [RD] auto-expire the fire-mission mark so F10 marks do not accumulate forever
+                    timer.scheduleFunction(function()
+                        pcall(trigger.action.removeMark, markId)
+                        return nil
+                    end, {}, timer.getTime() + (AIEN.config.markOnF10LifeSec or 300))
 
                 end
             end
@@ -15799,11 +15846,26 @@ local function event_birth(initiator)
                 if gp then
                     if not groundgroupsDb[gp:getID()] then -- since event is launched for each unit, this prevent re-adding the same group multiple times
                         local c = getGroupClass(gp)
-                        local det, thr = getRanges(gp)
+                        local det, thr, thrmin = getRanges(gp)
                         local s = getGroupSkillNum(gp)
                         groupPreventDisperse(gp)
+                        -- [RD] mirror populate_Db: compute MLRS guided-ammo flag for dynamically spawned groups
+                        local foundGuidance = 0
+                        if c == "MLRS" then
+                            local units = gp:getUnits()
+                            for _, uData in pairs(units) do
+                                local ammoTbl = uData:getAmmo()
+                                if ammoTbl then
+                                    for aId, aData in pairs(ammoTbl) do
+                                        if aData.desc and aData.desc.guidance then
+                                            foundGuidance = aData.desc.guidance
+                                        end
+                                    end
+                                end
+                            end
+                        end
                         --env.info((tostring(ModuleName) .. ", event_birth: s " .. tostring(s)))
-                        groundgroupsDb[gp:getID()] = {group = gp, class = c, n = gp:getName(), coa = gp:getCoalition(), detection = det, threat = thr, tasked = false, skill = s}
+                        groundgroupsDb[gp:getID()] = {group = gp, class = c, n = gp:getName(), coa = gp:getCoalition(), detection = det, threat = thr, threatmin = thrmin, tasked = false, skill = s, artyWpnGuidance = foundGuidance}
                         --env.info((tostring(ModuleName) .. ", event_birth: adding to groundgroupsDb " .. tostring(gp:getName() )))
                     end
 
@@ -15895,6 +15957,7 @@ if AIEN.config.dontInitialize then
 	env.info((ModuleName .. ": Loaded (BUT NOT INITIALIZED) " .. MainVersion .. "." .. SubVersion .. "." .. Build .. ", released " .. Date))
 else
 	AIEN.performPhaseCycle()
+	if RD then RD._AIENLoaded = true end
 	env.info((ModuleName .. ": Loaded " .. MainVersion .. "." .. SubVersion .. "." .. Build .. ", released " .. Date))
 end
 

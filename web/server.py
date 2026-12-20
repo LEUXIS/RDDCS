@@ -232,16 +232,38 @@ def hydrate_zones(data: dict):
                 z["kind"] = "CITY"
 
 
-def read_pending_commands() -> list:
+def _commands_inbox_dir():
+    """Inbox folder consumed by RD_Campaign.lua (RD.GetCommandsInboxDir)."""
     p = AppConfig.cmd_path
-    if not p.exists():
-        return []
-    try:
-        data = json.loads(p.read_text(encoding="utf-8", errors="replace"))
-        cmds = data.get("commands")
-        return cmds if isinstance(cmds, list) else []
-    except Exception:
-        return []
+    return p.parent / (p.stem + ".d")
+
+
+_LAST_CMD_ID = 0
+
+
+def read_pending_commands() -> list:
+    cmds = []
+    inbox = _commands_inbox_dir()
+    if inbox.is_dir():
+        for fp in sorted(inbox.glob("*.json")):
+            try:
+                data = json.loads(fp.read_text(encoding="utf-8", errors="replace"))
+                items = data.get("commands") if isinstance(data, dict) else None
+                if isinstance(items, list):
+                    cmds.extend(items)
+            except Exception:
+                continue
+    # Legacy single-file queue (kept for older writers / backwards compatibility)
+    p = AppConfig.cmd_path
+    if p.exists():
+        try:
+            data = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+            items = data.get("commands")
+            if isinstance(items, list):
+                cmds.extend(items)
+        except Exception:
+            pass
+    return cmds
 
 
 def enqueue_command(payload: dict) -> dict:
@@ -271,15 +293,18 @@ def enqueue_command(payload: dict) -> dict:
             raise ValueError("Missing zone")
         cmd["zone"] = zone
 
-    cmds = read_pending_commands()
-    if cmds and int(cmds[-1].get("id", 0)) >= cmd["id"]:
-        cmd["id"] = int(cmds[-1]["id"]) + 1
-    cmds.append(cmd)
+    global _LAST_CMD_ID
+    base_id = time.time_ns() // 1000  # microseconds: exact in Lua doubles (< 2^53)
+    cmd["id"] = max(base_id, _LAST_CMD_ID + 1)
+    _LAST_CMD_ID = cmd["id"]
 
-    AppConfig.cmd_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = AppConfig.cmd_path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps({"commands": cmds}, indent=2), encoding="utf-8")
-    os.replace(tmp, AppConfig.cmd_path)
+    # Race-free queue: one immutable file per command, atomically renamed into the
+    # inbox directory that both RD_Campaign.lua and voice_bridge.py consume.
+    inbox = _commands_inbox_dir()
+    inbox.mkdir(parents=True, exist_ok=True)
+    tmp = inbox / f"rd_web_{os.getpid()}_{cmd['id']}.tmp"
+    tmp.write_text(json.dumps({"commands": [cmd]}, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, inbox / f"cmd_{cmd['id']:016d}_{os.getpid()}.json")
     return cmd
 
 

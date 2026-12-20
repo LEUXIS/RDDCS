@@ -51,7 +51,20 @@ M.CONFIG = {
     CAP      = 1000,
     RESUPPLY = 0,
   },
+  RESUPPLY_LOW_SUPPLY_FRAC     = 0.35, -- v2 scale: RESUPPLY mission when zone supply < 35% of MAX_SUPPLY
+  RESUPPLY_VIRTUAL_AMOUNT_FRAC = 0.05, -- v2 scale: virtual Export Pool -> zone transfer = 5% of MAX_SUPPLY
 }
+
+-- [RD] v2-economy resupply thresholds (were hardcoded v1 values 40/60/+25 against MAX_SUPPLY=20000)
+local function resupplyLowThreshold()
+  local maxSup = (RD.CONFIG and RD.CONFIG.MAX_SUPPLY) or 20000
+  return math.max(100, math.floor(maxSup * (M.CONFIG.RESUPPLY_LOW_SUPPLY_FRAC or 0.35)))
+end
+
+local function resupplyVirtualAmount()
+  local maxSup = (RD.CONFIG and RD.CONFIG.MAX_SUPPLY) or 20000
+  return math.max(100, math.floor(maxSup * (M.CONFIG.RESUPPLY_VIRTUAL_AMOUNT_FRAC or 0.05)))
+end
 
 M.Board = {
   [coalition.side.BLUE] = {},
@@ -559,7 +572,7 @@ function M.IsMissionStillValid(m)
   elseif m.type == "CAP" then
     return z.state == "ASSAULT" or z.state == "THREATENED" or (z.owner == m.side and (z.hop or 99) <= 1) or z.hop == 0
   elseif m.type == "RESUPPLY" then
-    return z.owner == m.side and (z.state == "RESUPPLY" or z.supply < 60)
+    return z.owner == m.side and (z.state == "RESUPPLY" or (z.supply or 0) < resupplyLowThreshold())
   end
   return true
 end
@@ -670,7 +683,7 @@ function M.GenerateFromCampaignState()
       end
 
       -- 3. RESUPPLY for friendly frontline zones low on supply
-      if z.owner == sideId and (z.hop or 99) <= 1 and (z.state == "RESUPPLY" or z.supply < 40) then
+      if z.owner == sideId and (z.hop or 99) <= 1 and (z.state == "RESUPPLY" or (z.supply or 0) < resupplyLowThreshold()) then
         M.AddMission(sideId, "RESUPPLY", z, z.name, z.coord,
           string.format("RESUPPLY: Deliver supplies to %s (%d/%d)", z.name, math.floor(z.supply), RD.CONFIG.MAX_SUPPLY))
       end
@@ -825,12 +838,8 @@ local function dispatchAIFallback(m)
   elseif m.type == "CAS" then
     local casCoord = z.battleMidCoord or (m.coord and COORDINATE:New(m.coord.x, 0, m.coord.z)) or z.coord
     if not casCoord then return false end
-    paid, sortieCost, costSource = deductAISortieCost(m.side, m.type, m.targetZone)
-    if not paid then
-      logRD("CANCELLED", m, "insufficient_supply_for_ai_sortie", string.format("cost=%d", sortieCost or 0))
-      return false
-    end
-    alreadyPaid = true
+    -- [RD] sortie cost is deducted below only AFTER auftrag/helo dispatch is secured;
+    -- if supply is insufficient the dispatched helo CAS handle is cancelled there.
     if RD.DispatchHeloCAS then
       local okHelo, heloAuftrag, heloMode, launchBase = RD.DispatchHeloCAS(m.side, z, casCoord)
       if okHelo and heloAuftrag then
@@ -913,15 +922,16 @@ local function dispatchAIFallback(m)
       end
     end
   elseif m.type == "RESUPPLY" then
-    -- Virtual pool transfer fallback if no player flew it within TTL
-    if RD.ExportPool and (RD.ExportPool[m.side] or 0) >= 25 then
-      RD.ExportPool[m.side] = RD.ExportPool[m.side] - 25
-      local maxSup = (RD.CONFIG and RD.CONFIG.MAX_SUPPLY) or 200
-      z.supply = math.min(maxSup, (z.supply or 0) + 25)
+    -- Virtual pool transfer fallback if no player flew it within TTL (v2 economy scale)
+    local xferAmt = resupplyVirtualAmount()
+    if RD.ExportPool and (RD.ExportPool[m.side] or 0) >= xferAmt then
+      RD.ExportPool[m.side] = RD.ExportPool[m.side] - xferAmt
+      local maxSup = (RD.CONFIG and RD.CONFIG.MAX_SUPPLY) or 20000
+      z.supply = math.min(maxSup, (z.supply or 0) + xferAmt)
       if z.state == "RESUPPLY" then z.state = "IDLE" end
       m.state = "DONE"
-      logRD("COMPLETED", m, "ai_logistics_pool_transfer", "amount=25")
-      logInfo("AI Logistics fallback resupplied %s (+25 from Export Pool)", z.name)
+      logRD("COMPLETED", m, "ai_logistics_pool_transfer", string.format("amount=%d", xferAmt))
+      logInfo("AI Logistics fallback resupplied %s (+%d from Export Pool)", z.name, xferAmt)
       return true
     end
     return false
@@ -954,6 +964,10 @@ local function dispatchAIFallback(m)
   if not alreadyPaid then
     paid, sortieCost, costSource = deductAISortieCost(m.side, m.type, m.targetZone)
     if not paid then
+      -- [RD] release any helo already spawned for this mission if the sortie cannot be paid
+      if handledByHeloPad and auftrag and auftrag.Cancel then
+        pcall(function() auftrag:Cancel() end)
+      end
       logRD("CANCELLED", m, "insufficient_supply_for_ai_sortie", string.format("cost=%d", sortieCost or 0))
       return false
     end
@@ -1501,6 +1515,27 @@ function M.StartEvents()
       local pName = extractPlayerName(EventData)
       local uName = u.GetName and u:GetName() or nil
       if pName and uName then
+        -- [RD] player switched airframes: drop the stale unit -> player mapping (and
+        -- stale group menu/cooldown keys) so Dead/Leave events from the old unit don't
+        -- resolve to this player. Previously UnitPlayerName[oldUnit] was never cleared.
+        local oldUnitName = M.PlayerUnitName[pName]
+        if oldUnitName and oldUnitName ~= uName then
+          if M.UnitPlayerName[oldUnitName] == pName then
+            M.UnitPlayerName[oldUnitName] = nil
+          end
+          M.SabotageCooldown[oldUnitName] = nil
+          pcall(function()
+            local oldUnit = UNIT and UNIT.FindByName and UNIT:FindByName(oldUnitName)
+            if oldUnit and oldUnit.GetGroup then
+              local og = oldUnit:GetGroup()
+              local ogid = og and og.GetID and og:GetID()
+              if ogid and M.GroupMenus[ogid] then
+                pcall(function() M.GroupMenus[ogid]:Remove() end)
+                M.GroupMenus[ogid] = nil
+              end
+            end
+          end)
+        end
         M.UnitPlayerName[uName] = pName
         M.PlayerUnitName[pName] = uName
       end
@@ -1532,6 +1567,22 @@ function M.StartEvents()
     end
     if pName and M.PlayerMission[pName] then
       reopenPlayerMission(pName, reason)
+    end
+    -- [RD] release per-unit tracking keyed by the lost unit (GroupMenus + SabotageCooldown)
+    -- so Dynamic Spawn unit/group IDs do not accumulate forever.
+    if uName then
+      M.SabotageCooldown[uName] = nil
+      pcall(function()
+        local unitObj = EventData and EventData.IniUnit
+        if unitObj and unitObj.GetGroup then
+          local grp = unitObj:GetGroup()
+          local gid = grp and ((grp.GetID and grp:GetID()) or (grp.getID and grp:getID()))
+          if gid and M.GroupMenus[gid] then
+            pcall(function() M.GroupMenus[gid]:Remove() end)
+            M.GroupMenus[gid] = nil
+          end
+        end
+      end)
     end
     if uName and M.UnitPlayerName[uName] then
       local mapped = M.UnitPlayerName[uName]
@@ -1703,6 +1754,18 @@ function M.Restore(saved)
           -- Rebase legacy saves whose expiresAtTick came from a previous session's HeartbeatTicks
           if (m.expiresAtTick or 0) > (curTick + defaultTtl) or (m.expiresAtTick or 0) < curTick then
             m.createdTick = curTick
+            m.expiresAtTick = curTick + defaultTtl
+          end
+        end
+        -- [RD] player-unit mappings do not survive a restart (PlayerUnitName is rebuilt
+        -- from PlayerEnterAircraft events). Reopen restored PLAYER_ASSIGNED missions so
+        -- they don't stay locked to offline players forever.
+        if m.state == "PLAYER_ASSIGNED" then
+          logInfo("Restored mission #%s reopened (was PLAYER_ASSIGNED to %s)", tostring(m.id), tostring(m.assignedTo))
+          m.state = "OPEN"
+          m.assignedTo = nil
+          m.playerParticipated = nil
+          if (m.expiresAtTick or 0) <= curTick then
             m.expiresAtTick = curTick + defaultTtl
           end
         end

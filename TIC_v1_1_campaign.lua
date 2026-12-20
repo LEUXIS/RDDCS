@@ -4222,12 +4222,17 @@ function GLSCO_TRACKER:broadcast()
      
 --]] 
 
-   -- Remove any blue units that are dead
+   -- Remove any blue units that are dead (use combatant:IsAlive: riding infantry
+   -- has no live DCS group but must stay in the tracker; campaign patch)
    local blue = {}
    for i = #self.blue, 1, -1 do
-      if self.blue[i].group:IsAlive() then
-         table.insert(blue, #blue + 1, {name = self.blue[i]:GetName(), coord = self.blue[i]:GetCoordinate(), combatant = self.blue[i]})
-      else
+      local cb = self.blue[i]
+      if cb:IsAlive() then
+         local coord = cb:GetCoordinate()
+         if coord then
+            table.insert(blue, #blue + 1, {name = cb:GetName(), coord = coord, combatant = cb})
+         end
+      elseif not cb:IsRiding() then
          table.remove(self.blue, i)
       end
    end
@@ -4235,9 +4240,13 @@ function GLSCO_TRACKER:broadcast()
    -- Remove any red units that are dead
    local red = {}
    for i = #self.red, 1, -1 do
-      if self.red[i].group:IsAlive() then
-         table.insert(red, #red + 1, {name = self.red[i]:GetName(), coord = self.red[i]:GetCoordinate(), combatant = self.red[i]})
-      else
+      local cb = self.red[i]
+      if cb:IsAlive() then
+         local coord = cb:GetCoordinate()
+         if coord then
+            table.insert(red, #red + 1, {name = cb:GetName(), coord = coord, combatant = cb})
+         end
+      elseif not cb:IsRiding() then
          table.remove(self.red, i)
       end
    end
@@ -4296,6 +4305,7 @@ function GLSCO_SCHEDULER:New()
       },
       offset = 0,
       disabled = false,
+      disabledCoalitions = {},
       formations = {},
    }
    
@@ -4333,23 +4343,28 @@ function GLSCO_SCHEDULER:Stop()
 
 end
 
+function GLSCO_SCHEDULER:IsCoalitionDisabled(coalitionId)
+
+   self.disabledCoalitions = self.disabledCoalitions or {}
+   return coalitionId ~= nil and self.disabledCoalitions[coalitionId] == true
+
+end
+
 function GLSCO_SCHEDULER:DisableSchedules(_coalition)
 
-   self.disabled = true
-
-   --[[
-   for _, formation in ipairs(self.formations) do
-      if formation:GetCoalition() == _coalition then
-         self:disable(formation)
-      end
+   self.disabledCoalitions = self.disabledCoalitions or {}
+   if _coalition == nil then
+      self.disabled = true
+   else
+      -- Campaign patch: honour the coalition argument instead of disabling both sides
+      self.disabledCoalitions[_coalition] = true
    end
-   --]]
 
 end
 
 function GLSCO_SCHEDULER:schedule(formation)
 
-   if self.disabled then
+   if self.disabled or self:IsCoalitionDisabled(formation:GetCoalition()) then
       env.warning("GLSCO_SCHEDULER: schedules are disabled")
       return
    end
@@ -4375,7 +4390,9 @@ function GLSCO_SCHEDULER:schedule(formation)
       if offset ~= nil then
          local offsetDelay = offset*60
          env.info("GLSCO_SCHEDULER: formation="..formation:GetName().."; wp="..num..";  t+"..offset.." will start in "..offsetDelay.." seconds")
-         self.scheduler:Schedule(nil, GLSCO_SCHEDULER.doAction, {scheduler, formation, num, stamp}, offsetDelay)
+         local offsetSchedId = self.scheduler:Schedule(nil, GLSCO_SCHEDULER.doAction, {scheduler, formation, num, stamp}, offsetDelay)
+         formation._glscoSchedIds = formation._glscoSchedIds or {}
+         table.insert(formation._glscoSchedIds, offsetSchedId)
       end
       
       local flag = wp:GetOptions():GetFlag()
@@ -4385,6 +4402,8 @@ function GLSCO_SCHEDULER:schedule(formation)
          --SCHEDULER:New():Schedule(MasterObject,SchedulerFunction,SchedulerArguments,Start,Repeat,RandomizeFactor,Stop,TraceLevel,Fsm)
          local schedId = self.scheduler:Schedule(nil, GLSCO_SCHEDULER.doActionIfFlagOn, {scheduler, formation, num, stamp, flag, index}, 5, 15)
          self:addSchedule(index, schedId)
+         formation._glscoSchedIds = formation._glscoSchedIds or {}
+         table.insert(formation._glscoSchedIds, schedId)
       end
 	  
       -- CAMPAIGN PATCH (c): event-driven WatchStrength instead of 15s polling
@@ -4422,7 +4441,8 @@ function GLSCO_SCHEDULER.doAction(scheduler, formation, num, stamp)
 
    env.info(string.format("GLSCO_SCHEDULER: EVENT formation=%s; num=%d stamp=%d", formation:GetName(), num, stamp))
    
-   if scheduler.disabled then
+   if not formation or not formation.combatants then return end
+   if scheduler.disabled or (scheduler.IsCoalitionDisabled and scheduler:IsCoalitionDisabled(formation:GetCoalition())) then
       env.warning("GLSCO_SCHEDULER: schedules are disabled")
       return
    end
@@ -4663,6 +4683,32 @@ end
 function GLSCO_BATTLEFIELD:RemoveFormation(f)
    if not f then return end
 
+   -- Campaign patch (f): capture combatants before Erase/Destroy and cancel every
+   -- scheduler task + Dead event handler still referencing this formation.
+   local combatants = (f.GetCombatants and f:GetCombatants()) or {}
+   f.watchers = nil
+   if f._glscoSchedIds and self.scheduler and self.scheduler.scheduler then
+      local mooseSched = self.scheduler.scheduler
+      local cancel = mooseSched.Remove or mooseSched.Stop
+      for _, sid in ipairs(f._glscoSchedIds) do
+         pcall(function()
+            if cancel then cancel(mooseSched, sid) else mooseSched:Stop(sid) end
+         end)
+         if self.scheduler.schedules and self.scheduler.schedules.list then
+            for k, v in pairs(self.scheduler.schedules.list) do
+               if v == sid then self.scheduler.schedules.list[k] = nil end
+            end
+         end
+      end
+      f._glscoSchedIds = nil
+   end
+
+   for _, c in ipairs(combatants) do
+      if c.group and c.group.UnHandleEvent then
+         pcall(function() c.group:UnHandleEvent(EVENTS.Dead) end)
+      end
+   end
+
    if f.leadTracker then
       if f.leadTracker.timer then
          pcall(function() f.leadTracker.timer:Stop() end)
@@ -4690,7 +4736,7 @@ function GLSCO_BATTLEFIELD:RemoveFormation(f)
 
    if self.tracker then
       local lookup = {}
-      for _, c in ipairs(f:GetCombatants() or {}) do
+      for _, c in ipairs(combatants) do
          lookup[c] = true
       end
       for _, list in ipairs({self.tracker.blue, self.tracker.red}) do

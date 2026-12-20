@@ -28,13 +28,19 @@ RD.CONFIG = {
   DRAW_RAAS_GRID         = false, -- enable RAAS 6x5 tactical grid & chain drawings on F10 map
   MARK_OPSZONES          = false, -- enable OPSZONE F10 marker pins
   PLAYER_F10_OVERLAY_ENABLED = true, -- coalition-scoped Fog-of-War player overlay (status rings, logistics flow, FoW RAAS)
+  DRAW_FRONTLINE_LINES   = true, -- dynamic RED/BLUE dashed frontline on F10 map for all players
+  PLAYER_F10_OVERLAY_REFRESH_SEC = 5, -- min seconds between full player F10 overlay rebuilds
+  FRONTLINE_MAX_GAP_M    = 180000, -- max segment gap when chaining frontline zones
+  FRONTLINE_ENEMY_DIST_M = 65000,  -- include zones within 65 km of closest enemy even if hop > 0
+  FRONTLINE_OFFSET_FRAC  = 0.36,   -- shift each side 36% toward closest enemy (keeps ~28% corridor)
+  FRONTLINE_MAX_OFFSET_M = 18000,  -- cap inward shift in meters
   -- Mission & Paths
   MISSION_NAME           = "RealismoDinamico1_0",
   DCS_INSTALL_FOLDER     = (lfs and lfs.currentdir and lfs.currentdir():gsub("[\\/]+$", ""))
                            or "C:\\Program Files\\Eagle Dynamics\\DCS World",
   SAVE_SUBDIR            = "Missions\\Saves\\",
   SAVE_FILE_PREFIX       = "RealismoDinamico_",
-  SAVE_VERSION           = 3, -- v3: 20k base / 60k pool economy scale, hop-based base statics, unified upgrades, helo logistics
+  SAVE_VERSION           = 4, -- v4: split persisted supplyMissionsState (etaTicks) from TacMap supplyMissions telemetry
 
   -- Zone Prefixes & Airbases (case-insensitive prefix matching)
   PLAY_AREA_PREFIX       = "zona",
@@ -156,7 +162,6 @@ RD.CONFIG = {
   ADJACENCY_MAX_M        = 160000, -- max 2D distance (160 km) for frontline neighbor links
   HELO_LINKS             = { { "FOB-113", "FOB-74" } }, -- non-road air-bridge links (3 helos drop 1 IFT each instead of 3 convoys)
   STAGING_DIST_M         = 6000,  -- staging distance from target before midpoint push (6 km outside perimeter)
-  ATTACK_OFFSET_M        = 650,   -- legacy offset fallback
   TIC_STANDOFF_DIST_M    = 1300,  -- standoff separation between stopped attacker & defender lines around midpoint
   TIC_FLANK_OFFSET_M     = 1200,  -- lateral offset (m) for 3 parallel TIC lanes (1.2 km spacing)
   TIC_USE_RAAS_MECH      = true,  -- use Squad RAAS 6-node IFV+IFT mechanized loop inside TIC
@@ -195,6 +200,7 @@ RD.CONFIG = {
   HEARTBEAT_SEC          = 300,   -- 5-minute economy heartbeat (12 ticks = 1 hour)
   SAVE_EVERY_N_TICKS     = 3,     -- every 15 min piggybacked on heartbeat (captures/MissionEnd still save immediately)
   SAVE_LIVE_UNITS_SNAPSHOT = true, -- include live coalition units in JSON for TacMap (set false on headless server without TacMap)
+  DELIVERED_CONVOY_TTL_SEC  = 3600, -- prune stale _DeliveredConvoyGroups timestamps older than this
   VERBOSE_LOGS           = false, -- keep dcs.log lean in production (set true for verbose town/RAAS debug traces)
   STARTUP_HYDRATE_BATCH_SIZE = 6, -- zones restored per batch during staggered startup hydration
   STARTUP_HYDRATE_STEP_SEC   = 0.25, -- seconds between startup hydration batches (prevents server load freeze)
@@ -207,7 +213,6 @@ RD.CONFIG = {
   SESSION_RESTART_REMINDER_SEC  = 300,   -- reminder broadcast interval (5 min) while waiting for battles to finish
   REAR_HOP_THRESHOLD     = 2,     -- hop >= 2 -> rear/export throttling
   OPSZONE_FRONT_SEC      = 120,
-  OPSZONE_REAR_SEC       = 300,
   LEGION_FRONT_SEC       = 20,
   LEGION_REAR_SEC        = 90,
 
@@ -217,7 +222,6 @@ RD.CONFIG = {
   BASE_INCOME_PER_TICK   = 800,
   CITY_INCOME_MULTIPLIER = 2.5,   -- CITY = 2000/tick
   EXPORT_POOL_MAX        = 60000,
-  EXPORT_WAIT_TICKS      = 1,     -- 1 tick (5 min) wait when drawing from Export Pool
   ATTACK_SUPPLY_COST     = 10000,
   IFT_SUPPLY_COST        = 3000,
   CONVOYS_PER_ATTACK     = 2,     -- 2 helo waves per attack staging
@@ -225,7 +229,6 @@ RD.CONFIG = {
   TIC_STRENGTH_THRESHOLD = 0.35,
   REPAIR_TICKS           = 2,     -- 10 min
   COOLDOWN_TICKS         = 1,     -- 5 min
-  RETREAT_CLEANUP_SEC    = 90,
   WIPE_ON_DEFENDER_WIN   = true,
   MAX_ATTACKS_PER_SIDE   = 3,     -- per heartbeat tick
   ENABLE_LIGHT_ASSAULTS  = false, -- disabled for now; all assaults via HELOTRANSPORT + TIC
@@ -261,7 +264,6 @@ RD.CONFIG = {
     [3] = { dist = 120, hdg = 225 },
   },
   -- Legacy City Upgrades (mapped to unified UPGRADE 1..3)
-  CITY_UPGRADE_COST           = 4500,
   CITY_MAX_UPGRADES           = 3,
   CITY_UPGRADE_COOLDOWN_TICKS = 0,     -- per-zone buildQueue handles pacing (~2h for all 3 upgrades)
   CITY_UPGRADE_RINGS_M        = { 200, 350, 500 },
@@ -333,11 +335,11 @@ RD.CONFIG = {
   CARRIER_PATROL_LEG_M       = 28000, -- ~15 NM back-and-forth naval patrol
   CARRIER_SPEED_KTS          = 18,
   CARRIER_RELOCATE_THRESHOLD_M = 20000, -- only re-route when optimal station shifts > 20 km
+  CARRIER_RESPAWN_SEC           = 1800, -- cooldown before a sunk carrier template is respawned
 
   -- WS4: Economy Pacing, Mode Rules, Build Queue, Sinks & Physical Supply
   SAM_MODE_MAX_LEVEL          = { Normal = 3, Supply = 2, Export = 2, Override = 3 }, -- AFDP 3-27: rear Export bases retain IAMD (up to MSAM)
   SAM_SIDE_CAP                = { [1] = 24, [2] = 16, [3] = 8 }, -- per-side cap for SSAM / MSAM / LSAM
-  FOB_MODE_MAX_UPGRADE        = { Normal = 3, Supply = 2, Export = 0, Override = 3 },
   WS4_CITY_UPGRADE_COST       = 4500,
   BUILD_TICKS_PER_COST        = 0.0004,-- proportional build time: 2500->1, 3000->2, 4500->2, 6000->3, 10000->4 ticks
   BUILD_MIN_TICKS             = 1,
@@ -1325,11 +1327,15 @@ function RD.UpdateFrontlineHops()
   if RD.DrawCityCircles then
     RD.DrawCityCircles()
   end
+  if RD.DrawFrontlineLines then
+    RD.DrawFrontlineLines()
+  end
 end
 
 RD.MapLabelIds = RD.MapLabelIds or {}
 RD.ConnectionDrawIds = RD.ConnectionDrawIds or {}
 RD.CityDrawIds = RD.CityDrawIds or {}
+RD.FrontlineDrawIds = RD.FrontlineDrawIds or {}
 local SAM_LABELS = { [0] = "None", [1] = "SSAM", [2] = "MSAM", [3] = "LSAM" }
 
 function RD.DrawNodeConnections()
@@ -1684,8 +1690,12 @@ end
 RD._PlayerBaseMarks = RD._PlayerBaseMarks or {}
 RD._PlayerRaasMarks = RD._PlayerRaasMarks or {}
 
-function RD.DrawPlayerRaasOverlay()
+function RD.DrawPlayerRaasOverlay(force)
   if not (trigger and trigger.action) then return end
+  local now = (timer and timer.getTime and timer.getTime()) or 0
+  local minSec = RD.CONFIG.PLAYER_F10_OVERLAY_REFRESH_SEC or 5
+  if not force and RD._lastRaasOverlayAt and (now - RD._lastRaasOverlayAt) < minSec then return end
+  RD._lastRaasOverlayAt = now
   for _, id in ipairs(RD._PlayerRaasMarks or {}) do
     pcall(function() trigger.action.removeMark(id) end)
   end
@@ -1755,14 +1765,133 @@ function RD.DrawPlayerRaasOverlay()
   end
 end
 
-function RD.DrawPlayerTacticalOverlay()
+function RD.DrawFrontlineLines()
   if not (trigger and trigger.action) then return end
+  for _, id in ipairs(RD.FrontlineDrawIds or {}) do
+    pcall(function() trigger.action.removeMark(id) end)
+  end
+  RD.FrontlineDrawIds = {}
+  if RD.CONFIG.DRAW_FRONTLINE_LINES == false then return end
+
+  local maxGap = RD.CONFIG.FRONTLINE_MAX_GAP_M or 180000
+  local maxGapSq = maxGap * maxGap
+  local enemyDistMax = RD.CONFIG.FRONTLINE_ENEMY_DIST_M or 65000
+  local offsetFrac = RD.CONFIG.FRONTLINE_OFFSET_FRAC or 0.36
+  local maxOffset = RD.CONFIG.FRONTLINE_MAX_OFFSET_M or 18000
+
+  local function nextFrontMarkId()
+    RD._NextMarkId = (RD._NextMarkId or 90000) + 1
+    table.insert(RD.FrontlineDrawIds, RD._NextMarkId)
+    return RD._NextMarkId
+  end
+
+  local sides = {
+    { sideId = coalition.side.BLUE, enemyId = coalition.side.RED,  color = { 0.18, 0.65, 1.0, 0.92 } },
+    { sideId = coalition.side.RED,  enemyId = coalition.side.BLUE, color = { 0.96, 0.20, 0.20, 0.92 } },
+  }
+
+  local midPts = {}
+  local function addMidpoint(mx, my, mz)
+    for _, m in ipairs(midPts) do
+      local dx = m.vec3.x - mx
+      local dz = m.vec3.z - mz
+      if (dx * dx + dz * dz) < (5000 * 5000) then return end
+    end
+    table.insert(midPts, { vec3 = { x = mx, y = my, z = mz } })
+  end
+
+  -- [RD] cache zone vectors once (was calling GetVec3() inside the O(N^2) enemy scan)
+  local sideVecs = {
+    [coalition.side.BLUE] = {},
+    [coalition.side.RED]  = {},
+  }
+  for _, z in ipairs(RD.ZoneList or {}) do
+    local bucket = sideVecs[z.owner]
+    if bucket and z.coord then
+      local v = z.coord:GetVec3()
+      if v then table.insert(bucket, { z = z, v = v }) end
+    end
+  end
+
+  for _, cfg in ipairs(sides) do
+    local pts = {}
+    local enemyVecs = sideVecs[cfg.enemyId] or {}
+    for _, item in ipairs(sideVecs[cfg.sideId] or {}) do
+      local z, v = item.z, item.v
+      local bestEnemyVec, bestDistSq = nil, math.huge
+      for _, eItem in ipairs(enemyVecs) do
+        local ev = eItem.v
+        local dx = ev.x - v.x
+        local dz = ev.z - v.z
+        local dSq = dx * dx + dz * dz
+        if dSq < bestDistSq then
+          bestDistSq = dSq
+          bestEnemyVec = ev
+        end
+      end
+
+      local bestDist = math.sqrt(bestDistSq)
+      if (z.hop == 0 or bestDist <= enemyDistMax) and bestEnemyVec and bestDist > 1 then
+        local shift = math.min(maxOffset, bestDist * offsetFrac)
+        local ux = (bestEnemyVec.x - v.x) / bestDist
+        local uz = (bestEnemyVec.z - v.z) / bestDist
+        table.insert(pts, {
+          vec3 = { x = v.x + ux * shift, y = v.y, z = v.z + uz * shift },
+        })
+        addMidpoint((v.x + bestEnemyVec.x) * 0.5, v.y, (v.z + bestEnemyVec.z) * 0.5)
+      end
+    end
+
+    if #pts >= 2 then
+      -- Order continuously from south to north (DCS Caucasus X axis)
+      table.sort(pts, function(a, b) return a.vec3.x < b.vec3.x end)
+      for i = 1, #pts - 1 do
+        local pA = pts[i].vec3
+        local pB = pts[i + 1].vec3
+        local dx = pB.x - pA.x
+        local dz = pB.z - pA.z
+        if (dx * dx + dz * dz) <= maxGapSq then
+          local col = cfg.color
+          pcall(function()
+            trigger.action.lineToAll(-1, nextFrontMarkId(), pA, pB, col, 2, true)
+          end)
+        end
+      end
+    end
+  end
+
+  -- White dotted center line (no-man's-land) between BLUE and RED frontlines
+  if #midPts >= 2 then
+    table.sort(midPts, function(a, b) return a.vec3.x < b.vec3.x end)
+    local whiteCol = { 1.0, 1.0, 1.0, 0.85 }
+    for i = 1, #midPts - 1 do
+      local pA = midPts[i].vec3
+      local pB = midPts[i + 1].vec3
+      local dx = pB.x - pA.x
+      local dz = pB.z - pA.z
+      if (dx * dx + dz * dz) <= maxGapSq then
+        pcall(function()
+          trigger.action.lineToAll(-1, nextFrontMarkId(), pA, pB, whiteCol, 3, true)
+        end)
+      end
+    end
+  end
+end
+
+function RD.DrawPlayerTacticalOverlay(force)
+  if not (trigger and trigger.action) then return end
+  -- [RD] throttle the full mark teardown/rebuild; UpdateMapLabels can be called
+  -- several times per tick (captures, convoys, web commands).
+  local now = (timer and timer.getTime and timer.getTime()) or 0
+  local minSec = RD.CONFIG.PLAYER_F10_OVERLAY_REFRESH_SEC or 5
+  if not force and RD._lastTacticalOverlayAt and (now - RD._lastTacticalOverlayAt) < minSec then return end
+  RD._lastTacticalOverlayAt = now
   for _, id in ipairs(RD._PlayerBaseMarks or {}) do
     pcall(function() trigger.action.removeMark(id) end)
   end
   RD._PlayerBaseMarks = {}
   if RD.CONFIG.PLAYER_F10_OVERLAY_ENABLED == false then
-    RD.DrawPlayerRaasOverlay()
+    RD.DrawPlayerRaasOverlay(force)
     return
   end
 
@@ -1819,16 +1948,18 @@ function RD.DrawPlayerTacticalOverlay()
   end
 
   -- 3) Refresh Fog-of-War RAAS layer
-  RD.DrawPlayerRaasOverlay()
+  RD.DrawPlayerRaasOverlay(force)
 end
 
 function RD.UpdateMapLabels()
+  -- Refresh player overlay on demand (throttled) even when text labels are disabled
   if RD.DrawPlayerTacticalOverlay then pcall(RD.DrawPlayerTacticalOverlay) end
+  -- [RD] skip label teardown/rebuild entirely when labels are disabled
+  if not RD.CONFIG.DRAW_MAP_LABELS then return end
   for _, id in ipairs(RD.MapLabelIds) do
     pcall(function() trigger.action.removeMark(id) end)
   end
   RD.MapLabelIds = {}
-  if not RD.CONFIG.DRAW_MAP_LABELS then return end
 
   for _, z in ipairs(RD.ZoneList) do
     if z.kind ~= "CITY" or z.hop <= 1 or z.state ~= "IDLE" then
@@ -2408,6 +2539,12 @@ function RD.OnCampaignEvent(evName, zone, extra)
       logWarn("RD.Missions.OnCampaignEvent(%s) error: %s", tostring(evName), tostring(err))
     end
   end
+  if RD.Radio and RD.Radio.OnCampaignEvent then
+    local ok, err = pcall(RD.Radio.OnCampaignEvent, evName, zone, extra)
+    if not ok then
+      logWarn("RD.Radio.OnCampaignEvent(%s) error: %s", tostring(evName), tostring(err))
+    end
+  end
   if evName == "TIC_RESOLVED" and RD.RestartDraining and RD.CheckSessionRestart then
     TIMER:New(function() pcall(RD.CheckSessionRestart) end):Start(2)
   end
@@ -2434,6 +2571,8 @@ function RD.RecomputeSideBonuses()
               counts[z.owner][lvl] = (counts[z.owner][lvl] or 0) + 1
             else
               logInfo("UPGRADE %d destroyed at %s!", lvl, z.name)
+              local deadName = st.GetName and st:GetName()
+              if deadName and RD._TrackedFobUpgToZone then RD._TrackedFobUpgToZone[deadName] = nil end
               z.upgradeStatics[lvl] = nil
             end
           end
@@ -2447,6 +2586,8 @@ function RD.RecomputeSideBonuses()
             counts[z.owner][slot] = (counts[z.owner][slot] or 0) + 1
           else
             logInfo("CITYUPGRADE%d (%s) destroyed at %s!", slot, CITY_UPGRADE_NAMES[slot] or "?", z.name)
+            local deadName = st and st.GetName and st:GetName()
+            if deadName and RD._TrackedCityUpgToZone then RD._TrackedCityUpgToZone[deadName] = nil end
             z.cityUpgrades[slot] = nil
           end
         end
@@ -2458,6 +2599,8 @@ function RD.RecomputeSideBonuses()
             counts[z.owner][slot] = (counts[z.owner][slot] or 0) + 1
           else
             logInfo("CITYUPGRADE%d (%s) destroyed at %s (parent=%s)!", slot, CITY_UPGRADE_NAMES[slot] or "?", c.name, z.name)
+            local deadName = st and st.GetName and st:GetName()
+            if deadName and RD._TrackedCityUpgToZone then RD._TrackedCityUpgToZone[deadName] = nil end
             c.cityUpgrades[slot] = nil
           end
         end
@@ -2812,6 +2955,11 @@ function RD.HandOverZone(z, newSide, restoredStock)
   -- Wipe all SAMs and FOB upgrades whenever ownership changes/initializes
   RD.WipeZoneDefenses(z)
 
+  -- [RD] stop any active RAAS battle loop / marks tied to this zone; otherwise the 8s
+  -- stepRAAS timer keeps running if the zone left the battle through another path.
+  if RD.StopTICRAASBattle then pcall(RD.StopTICRAASBattle, z) end
+  if RD.ClearTICRAASMarks then pcall(RD.ClearTICRAASMarks, z) end
+
   if z.kind == "CITY" then
     z.owner = newSide
     z.epoch = (z.epoch or 0) + 1
@@ -2859,13 +3007,26 @@ function RD.HandOverZone(z, newSide, restoredStock)
   -- Release any outgoing attack/convoy/build-queue state if this zone was mid-offensive
   if z.convoyMissions then
     for _, cm in ipairs(z.convoyMissions) do
+      -- [RD] helo mission handles only expose Cancel(); never call GetOpsGroups unguarded
+      -- in the same pcall or Cancel is skipped when the method is missing.
       pcall(function()
-        for _, og in ipairs(cm:GetOpsGroups() or {}) do
-          if og.GetGroup and og:GetGroup() then og:GetGroup():Destroy() end
+        if cm.GetOpsGroups then
+          for _, og in ipairs(cm:GetOpsGroups() or {}) do
+            if og.GetGroup and og:GetGroup() then og:GetGroup():Destroy() end
+          end
         end
-        if cm.Cancel then cm:Cancel() end
       end)
+      pcall(function() if cm.Cancel then cm:Cancel() end end)
     end
+  end
+
+  -- [RD] destroy staged assault groups (ARMYGROUP + spawned IFT) if the base falls before the assault
+  if z.heloStagedGroups then
+    for _, sg in ipairs(z.heloStagedGroups) do
+      pcall(function() if sg.ag and sg.ag.Stop then sg.ag:Stop() end end)
+      pcall(function() if sg.grp and sg.grp.IsAlive and sg.grp:IsAlive() then sg.grp:Destroy() end end)
+    end
+    z.heloStagedGroups = {}
   end
   if z.targetName and RD.Zones and RD.Zones[z.targetName] then
     local oldTgt = RD.Zones[z.targetName]
@@ -2939,6 +3100,8 @@ function RD.HandOverZone(z, newSide, restoredStock)
     end
     SCHEDULER:New(nil, sweepCapturedAirbase, {}, 0.1)
     SCHEDULER:New(nil, sweepCapturedAirbase, {}, 15)
+    -- [RD] drop the previous owner's ops suspension before scheduling the post-capture one
+    z.airOpsSuspendedUntil = nil
     z._suspendAfterHandoverSec = RD.CONFIG.AIRBASE_CAPTURE_SUSPEND_SEC or 600
   end
 
@@ -3178,36 +3341,41 @@ function RD.HandOverZone(z, newSide, restoredStock)
     L:Start()
     z.legion = L
 
-    -- Populate visible parked squadron statics (strictly excluding Client/Player slots & reserving AI launch pads)
-    if RD.CONFIG.AIRBASE_PARKED_STATICS_ENABLED and RD.PopulateAirbaseStatics then
-      local zoneRef = z
-      local sideRef = newSide
-      function L:OnAfterAssetSpawned(From, Event, To, group, asset, request)
-        local cohort = asset and asset.cohort
+    -- [RD] Support air (AWACS/Tanker) radio & TACAN on asset spawn: independent of parked statics.
+    -- Previously nested inside the AIRBASE_PARKED_STATICS_ENABLED if (flag=false), so it never ran.
+    local zoneRef = z
+    local sideRef = newSide
+    function L:OnAfterAssetSpawned(From, Event, To, group, asset, request)
+      local cohort = asset and asset.cohort
+      if RD.CONFIG.AIRBASE_PARKED_STATICS_ENABLED then
         local tpl = (asset and asset.templatename) or (cohort and cohort.templatename)
         if tpl and RD.DespawnOneParkedStatic then
           pcall(RD.DespawnOneParkedStatic, zoneRef, tpl)
         end
-        local sRole = cohort and cohort._rdSupportRole
-        local radioCfg = sRole and RD.CONFIG.SUPPORT_RADIO_TACAN and RD.CONFIG.SUPPORT_RADIO_TACAN[sideRef] and RD.CONFIG.SUPPORT_RADIO_TACAN[sideRef][sRole]
-        if group and radioCfg then
-          pcall(function()
-            if radioCfg.freq then group:CommandSetFrequency(radioCfg.freq, radioCfg.mod or 0) end
-            if radioCfg.tacan and group.GetBeacon then
-              local beacon = group:GetBeacon()
-              if beacon and beacon.ActivateTACAN then
-                beacon:ActivateTACAN(radioCfg.tacan, radioCfg.mode or "Y", radioCfg.call or "TKR", true)
-              end
+      end
+      local sRole = cohort and cohort._rdSupportRole
+      local radioCfg = sRole and RD.CONFIG.SUPPORT_RADIO_TACAN and RD.CONFIG.SUPPORT_RADIO_TACAN[sideRef] and RD.CONFIG.SUPPORT_RADIO_TACAN[sideRef][sRole]
+      if group and radioCfg then
+        pcall(function()
+          if radioCfg.freq then group:CommandSetFrequency(radioCfg.freq, radioCfg.mod or 0) end
+          if radioCfg.tacan and group.GetBeacon then
+            local beacon = group:GetBeacon()
+            if beacon and beacon.ActivateTACAN then
+              beacon:ActivateTACAN(radioCfg.tacan, radioCfg.mode or "Y", radioCfg.call or "TKR", true)
             end
-          end)
-        end
+          end
+        end)
       end
-      function L:OnAfterLegionAssetReturned(From, Event, To, Cohort, Asset)
-        local tpl = (Cohort and Cohort.templatename) or (Asset and Asset.templatename)
-        if tpl and RD.SpawnOneParkedStatic then
-          pcall(RD.SpawnOneParkedStatic, zoneRef, tpl)
-        end
+    end
+    function L:OnAfterLegionAssetReturned(From, Event, To, Cohort, Asset)
+      if not RD.CONFIG.AIRBASE_PARKED_STATICS_ENABLED then return end
+      local tpl = (Cohort and Cohort.templatename) or (Asset and Asset.templatename)
+      if tpl and RD.SpawnOneParkedStatic then
+        pcall(RD.SpawnOneParkedStatic, zoneRef, tpl)
       end
+    end
+    if RD.CONFIG.AIRBASE_PARKED_STATICS_ENABLED and RD.PopulateAirbaseStatics then
+      -- Populate visible parked squadron statics (strictly excluding Client/Player slots & reserving AI launch pads)
       pcall(RD.PopulateAirbaseStatics, z, L, newSide)
     end
   end
@@ -3455,7 +3623,7 @@ function RD.SaveState(reason)
         blue = RD.ExportPool[coalition.side.BLUE] or 0,
         red  = RD.ExportPool[coalition.side.RED] or 0,
       },
-      supplyMissions = serializedSupplyMissions,
+      supplyMissionsState = serializedSupplyMissions, -- persisted convoy state (etaTicks); TacMap telemetry uses data.supplyMissions
       zones          = {},
       raasBattles    = {},
       missions       = (RD.Missions and RD.Missions.Serialize) and RD.Missions.Serialize() or nil,
@@ -3514,15 +3682,17 @@ function RD.SaveState(reason)
           owner          = z.activeBuild.owner or z.owner,
           ticksTotal     = z.activeBuild.ticksTotal,
           ticksRemaining = z.activeBuild.ticksRemaining,
+          cityName       = z.activeBuild.cityName,
         }
       end
 
       local savedBuildQueue = {}
       for _, item in ipairs(z.buildQueue or {}) do
         table.insert(savedBuildQueue, {
-          kind  = item.kind,
-          level = item.level,
-          cost  = item.cost,
+          kind     = item.kind,
+          level    = item.level,
+          cost     = item.cost,
+          cityName = item.cityName,
         })
       end
 
@@ -3799,6 +3969,31 @@ local function migrateSaveV2ToV3(decoded)
   return decoded
 end
 
+local function migrateSaveV3ToV4(decoded)
+  decoded.zones = decoded.zones or {}
+  -- v3 and earlier overwrote supplyMissions with the TacMap telemetry snapshot (no etaTicks,
+  -- may contain UNLOADING entries). Move it to supplyMissionsState with safe defaults.
+  if type(decoded.supplyMissionsState) ~= "table" then
+    local state = {}
+    for _, sm in ipairs(decoded.supplyMissions or {}) do
+      if type(sm) == "table" and sm.from and sm.to and (tonumber(sm.amount) or 0) > 0 and sm.status ~= "UNLOADING" then
+        table.insert(state, {
+          from     = sm.from,
+          to       = sm.to,
+          side     = sm.side,
+          amount   = sm.amount,
+          etaTicks = math.max(1, tonumber(sm.etaTicks) or 1),
+        })
+      end
+    end
+    decoded.supplyMissionsState = state
+  end
+  decoded.supplyMissions = {}
+  decoded.version = 4
+  env.info(string.format("[RD] ECONOMY event=SAVE_MIGRATE fromVersion=3 toVersion=4 supplyMissions=%d", #decoded.supplyMissionsState))
+  return decoded
+end
+
 function RD.LoadState()
   if not RD.PersistenceEnabled then return nil end
   local path = RD.GetSavePath()
@@ -3815,6 +4010,9 @@ function RD.LoadState()
     end
     if decoded.version == 2 then
       decoded = migrateSaveV2ToV3(decoded)
+    end
+    if decoded.version == 3 then
+      decoded = migrateSaveV3ToV4(decoded)
     end
     assert(decoded.version == RD.CONFIG.SAVE_VERSION, "Version mismatch: got " .. tostring(decoded.version))
     return decoded
@@ -4880,8 +5078,9 @@ function RD.StartTICRAASBattle(attacker, target, raas, resolveBattle)
           elseif f.state == "MOVING" then
             if f.targetIdx ~= nextIdx then
               f.targetIdx = nextIdx
+              local isInf = not isGrpAlive(f.ifvGrp)
               local spd = isGrpAlive(f.ifvGrp) and ifvSpeedKph or iftSpeedKph
-              routeGroupTo(leadGrp, node.coord, spd)
+              routeGroupTo(leadGrp, node.coord, spd, isInf)
               f.moveCheckCoord = leadCoord
               f.moveCheckTime = now
               f.stuckRetries = 0
@@ -4930,8 +5129,9 @@ function RD.StartTICRAASBattle(attacker, target, raas, resolveBattle)
                   else
                     local hdg = leadCoord:HeadingTo(node.coord)
                     local nudge = node.coord:Translate(80, (hdg + 90) % 360)
+                    local isInf = not isGrpAlive(f.ifvGrp)
                     local spd = isGrpAlive(f.ifvGrp) and ifvSpeedKph or iftSpeedKph
-                    routeGroupTo(leadGrp, nudge, spd)
+                    routeGroupTo(leadGrp, nudge, spd, isInf)
                   end
                 end
               else
@@ -5305,6 +5505,7 @@ function RD.LaunchTIC(attacker, target)
       if midCell and midCell.coord then target.battleMidCoord = midCell.coord end
     end
     RD.OnCampaignEvent("TIC_STARTED", target, { attacker = attacker })
+    RD.RequestSave("assault_started_" .. target.name)
     return
   end
 
@@ -5623,6 +5824,40 @@ function RD.LaunchTIC(attacker, target)
 end
 
 RD._DeliveredConvoyGroups = RD._DeliveredConvoyGroups or {} -- groupName -> timestamp when delivered/staged safely
+RD._DeliveredConvoyGroupsPrunedAt = RD._DeliveredConvoyGroupsPrunedAt or 0
+
+-- [RD] drop stale delivered-convoy timestamps so the table stays bounded in long sessions
+function RD.PruneDeliveredConvoyGroups()
+  local now = timer.getTime()
+  local ttl = RD.CONFIG.DELIVERED_CONVOY_TTL_SEC or 3600
+  if (now - (RD._DeliveredConvoyGroupsPrunedAt or 0)) < 60 then return end
+  RD._DeliveredConvoyGroupsPrunedAt = now
+  for name, ts in pairs(RD._DeliveredConvoyGroups) do
+    if type(ts) ~= "number" or (now - ts) > ttl then
+      RD._DeliveredConvoyGroups[name] = nil
+    end
+  end
+end
+
+-- [RD] mission lifecycle helpers: activeMissions retained closures forever before
+-- these removers existed (helo CAS/assault, convoys, neutral captures).
+function RD.RemoveActiveMission(attacker, handle)
+  if not (attacker and handle and attacker.activeMissions) then return end
+  for i = #attacker.activeMissions, 1, -1 do
+    if attacker.activeMissions[i] == handle then
+      table.remove(attacker.activeMissions, i)
+    end
+  end
+end
+
+function RD.RemoveConvoyMission(attacker, handle)
+  if not (attacker and handle and attacker.convoyMissions) then return end
+  for i = #attacker.convoyMissions, 1, -1 do
+    if attacker.convoyMissions[i] == handle then
+      table.remove(attacker.convoyMissions, i)
+    end
+  end
+end
 
 function RD.DispatchNextHeloAssault(attacker, target)
   local sideId = attacker.owner
@@ -5641,17 +5876,20 @@ function RD.DispatchNextHeloAssault(attacker, target)
   local iftAlias  = "ASSAULT_IFT_" .. seq
 
   local heloGrp
+  local spawnAb = nil
   if attacker.kind == "AIRBASE" and attacker.airbase then
+    spawnAb = attacker.airbase
     heloGrp = SPAWN:NewWithAlias(heloTpl, heloAlias):SpawnAtAirbase(attacker.airbase, SPAWN.Takeoff.Hot)
   elseif attacker.kind == "FARP" then
     local ab = AIRBASE:FindByName(attacker.name)
     if ab then
+      spawnAb = ab
       heloGrp = SPAWN:NewWithAlias(heloTpl, heloAlias):SpawnAtAirbase(ab, SPAWN.Takeoff.Hot)
     end
   end
   if not heloGrp then
     local landH = (attacker.coord and attacker.coord.GetLandHeight and attacker.coord:GetLandHeight()) or 0
-    local hoverVec3 = { x = attacker.coord.x, y = landH + 40, z = attacker.coord.z }
+    local hoverVec3 = { x = attacker.coord.x, y = landH + 60, z = attacker.coord.z }
     heloGrp = SPAWN:NewWithAlias(heloTpl, heloAlias):SpawnFromVec3(hoverVec3)
   end
 
@@ -5665,7 +5903,8 @@ function RD.DispatchNextHeloAssault(attacker, target)
       end
       attacker.heloStagedGroups = {}
       for _, cm in ipairs(attacker.convoyMissions or {}) do
-        pcall(function() cm:Cancel() end)
+        pcall(function() if cm.Cancel then cm:Cancel() end end)
+        if RD.RemoveActiveMission then RD.RemoveActiveMission(attacker, cm) end
       end
       attacker.convoyMissions = {}
       if attacker.convoysArrived >= 1 then
@@ -5694,18 +5933,14 @@ function RD.DispatchNextHeloAssault(attacker, target)
     return
   end
 
-  local fg = FLIGHTGROUP:New(heloGrp)
-  local bestAb, bestDist = nil, math.huge
-  for _, z in ipairs(RD.ZoneList or {}) do
-    if z.owner == sideId and (z.kind == "AIRBASE" or z.kind == "FARP") and z.coord and attacker.coord then
-      local abObj = z.airbase or AIRBASE:FindByName(z.name)
-      if abObj then
-        local d = attacker.coord:Get2DDistance(z.coord)
-        if d < bestDist then bestDist = d; bestAb = abObj end
-      end
+  -- Make assault helo invisible to AI (SAMs/AAA/fighters) so it reliably reaches dropCoord
+  pcall(function()
+    if heloGrp.CommandSetInvisible then
+      heloGrp:CommandSetInvisible(true)
+    else
+      heloGrp:SetCommand({ id = "SetInvisible", params = { value = true } })
     end
-  end
-  if bestAb and fg.SetHomebase then fg:SetHomebase(bestAb) end
+  end)
 
   local hdgToTarget = attacker.coord:HeadingTo(target.coord)
   local latOffset = (waveIdx - 2) * 120 -- -120m, 0m, +120m
@@ -5715,18 +5950,75 @@ function RD.DispatchNextHeloAssault(attacker, target)
     dropCoord = dropCoord:Translate(math.abs(latOffset), latHdg)
   end
 
-  local mission = AUFTRAG:NewHOVER(dropCoord, 50, 15, 110, 500)
-  if mission.SetMissionSpeed then mission:SetMissionSpeed(110) end
-  if mission.SetMissionAltitude then mission:SetMissionAltitude(500) end
+  local cruiseSpeedKmh = 150
+  local curCoord = heloGrp:GetCoordinate()
+  local curLandH = (curCoord and curCoord.GetLandHeight and curCoord:GetLandHeight()) or 0
+  local dropLandH = (dropCoord and dropCoord.GetLandHeight and dropCoord:GetLandHeight()) or 0
+  local isAirborne = heloGrp.InAir and heloGrp:InAir() or false
+
+  local wpStart
+  if not isAirborne and spawnAb then
+    local abCoord = spawnAb:GetCoordinate()
+    wpStart = abCoord:WaypointAir(
+      COORDINATE.WaypointAltType.BARO,
+      COORDINATE.WaypointType.TakeOffParkingHot,
+      COORDINATE.WaypointAction.FromParkingAreaHot,
+      0,
+      true,
+      spawnAb
+    )
+  else
+    local startCoord = COORDINATE:NewFromVec3({ x = curCoord.x, y = curLandH + 80, z = curCoord.z })
+    wpStart = startCoord:WaypointAirTurningPoint(COORDINATE.WaypointAltType.BARO, cruiseSpeedKmh)
+  end
+
+  local wpHoverCoord = COORDINATE:NewFromVec3({ x = dropCoord.x, y = dropLandH + 60, z = dropCoord.z })
+  local wpDrop = wpHoverCoord:WaypointAirTurningPoint(COORDINATE.WaypointAltType.BARO, cruiseSpeedKmh)
+  heloGrp:Route({ wpStart, wpDrop })
+
   attacker.convoyMissions = attacker.convoyMissions or {}
   attacker.heloStagedGroups = attacker.heloStagedGroups or {}
-  table.insert(attacker.convoyMissions, mission)
-  table.insert(attacker.activeMissions, mission)
 
   local finalized = false
+  local pollTimer = nil
+  local activeNotified = false
+  local distToDrop = (curCoord and dropCoord) and curCoord:Get2DDistance(dropCoord) or 30000
+  local timeoutSec = math.max(1800, math.ceil((distToDrop / 25) * 2 + 300)) -- min 30 min, scales with distance
+  local deadline = timer.getTime() + timeoutSec
+
+  local function stopPollTimer()
+    if pollTimer then
+      pcall(function() pollTimer:Stop() end)
+      pollTimer = nil
+    end
+  end
+
+  local missionHandle
+  missionHandle = {
+    -- [RD] contract required by RD.HandOverZone (it checks GetOpsGroups before Cancel)
+    GetOpsGroups = function() return {} end,
+    Cancel = function()
+      if finalized then return end
+      finalized = true
+      stopPollTimer()
+      pcall(function() if heloGrp and heloGrp.IsAlive and heloGrp:IsAlive() then heloGrp:Destroy() end end)
+      if RD.RemoveActiveMission then RD.RemoveActiveMission(attacker, missionHandle) end
+    end
+  }
+  table.insert(attacker.convoyMissions, missionHandle)
+  if attacker.activeMissions then
+    table.insert(attacker.activeMissions, missionHandle)
+  end
+
+  local function finalizeHeloMission()
+    if RD.RemoveActiveMission then RD.RemoveActiveMission(attacker, missionHandle) end
+  end
+
   local function onHeloLost()
     if finalized then return end
     finalized = true
+    stopPollTimer()
+    finalizeHeloMission()
     attacker.convoysLost = attacker.convoysLost + 1
     if not RD._DeliveredConvoyGroups[heloAlias] then
       RD.OnCampaignEvent("CONVOY_DESTROYED", target, { groupName = heloAlias, from = attacker.name, to = target.name })
@@ -5734,25 +6026,15 @@ function RD.DispatchNextHeloAssault(attacker, target)
     checkHeloStagingComplete()
   end
 
-  function mission:OnAfterStarted()
-    pcall(function()
-      if heloGrp and heloGrp:IsAlive() then
-        RD.OnCampaignEvent("STAGING_CONVOY_ACTIVE", target, {
-          attacker  = attacker,
-          groupName = heloAlias,
-          coord     = heloGrp:GetCoordinate(),
-        })
-      end
-    end)
-  end
-
-  function mission:OnAfterSuccess()
+  local function onHeloArrived()
     if finalized then return end
     if not heloGrp or not heloGrp.IsAlive or not heloGrp:IsAlive() then
       onHeloLost()
       return
     end
     finalized = true
+    stopPollTimer()
+    finalizeHeloMission()
     local iftGrp = SPAWN:NewWithAlias(iftTpl, iftAlias):SpawnFromCoordinate(dropCoord)
     if iftGrp and iftGrp:IsAlive() then
       local ag = ARMYGROUP:New(iftGrp)
@@ -5776,12 +6058,42 @@ function RD.DispatchNextHeloAssault(attacker, target)
     checkHeloStagingComplete()
   end
 
-  function mission:OnAfterFailed() onHeloLost() end
-  function mission:OnAfterCancel() onHeloLost() end
-  function fg:OnAfterDead() onHeloLost() end
+  pollTimer = TIMER:New(function()
+    if finalized then stopPollTimer(); return end
+    if not heloGrp or not heloGrp.IsAlive or not heloGrp:IsAlive() then
+      onHeloLost()
+      return
+    end
+    if timer.getTime() > deadline then
+      logWarn("Assault helo %s timed out en route to staging for %s -> %s", heloAlias, attacker.name, target.name)
+      pcall(function() heloGrp:Destroy() end)
+      onHeloLost()
+      return
+    end
+    local c = heloGrp:GetCoordinate()
+    if c then
+      -- [RD] fire only once the helo is actually airborne or has left its spawn point
+      -- (the old `c:Get2DDistance(dropCoord) > 0` was always true on the first tick).
+      local inAir = (heloGrp.InAir and heloGrp:InAir()) or false
+      local movedFromSpawn = curCoord and (c:Get2DDistance(curCoord) > 250) or false
+      if not activeNotified and (inAir or movedFromSpawn) then
+        activeNotified = true
+        pcall(function()
+          RD.OnCampaignEvent("STAGING_CONVOY_ACTIVE", target, {
+            attacker  = attacker,
+            groupName = heloAlias,
+            coord     = c,
+          })
+        end)
+      end
+      if c:Get2DDistance(dropCoord) <= 250 then
+        onHeloArrived()
+      end
+    end
+  end)
+  pollTimer:Start(2, 2)
 
-  fg:AddMission(mission)
-  logInfo("Helo assault %d/%d dispatched (%s): %s -> %s",
+  logInfo("Helo assault %d/%d dispatched (%s, invisible=true): %s -> %s",
     waveIdx, RD.CONFIG.CONVOYS_PER_ATTACK, heloAlias, attacker.name, target.name)
 end
 
@@ -5831,6 +6143,7 @@ function RD.DispatchNextConvoy(attacker, target)
           end
           cm:Cancel()
         end)
+        if RD.RemoveActiveMission then RD.RemoveActiveMission(attacker, cm) end
       end
       attacker.convoyMissions = {}
       if attacker.convoysArrived >= 1 then
@@ -5962,6 +6275,9 @@ function RD.LaunchLightAssault(attacker, target)
       pcall(function() attacker.lightArmyGroup:Stop() end)
       attacker.lightArmyGroup = nil
     end
+    -- [RD] destroy the light-assault IFT group and release the active mission handle
+    pcall(function() if iftGroup and iftGroup:IsAlive() then iftGroup:Destroy() end end)
+    if RD.RemoveActiveMission then RD.RemoveActiveMission(attacker, mission) end
     target.attackerName = nil
     attacker.state = "COOLDOWN"
     attacker.cooldownRemaining = RD.CONFIG.COOLDOWN_TICKS
@@ -6191,28 +6507,26 @@ function RD.DispatchHeloCAS(sideId, targetZone, battleCoord)
   local alias = string.format("HELO_CAS_%s_%d", sideName(sideId), seq)
 
   local heloGrp = nil
+  local spawnAb = nil
   if launchZone.kind == "AIRBASE" and launchZone.airbase then
+    spawnAb = launchZone.airbase
     heloGrp = SPAWN:NewWithAlias(atkTpl, alias):SpawnAtAirbase(launchZone.airbase, SPAWN.Takeoff.Hot)
   elseif launchZone.kind == "FARP" then
     local ab = AIRBASE:FindByName(launchZone.name)
     if ab then
+      spawnAb = ab
       heloGrp = SPAWN:NewWithAlias(atkTpl, alias):SpawnAtAirbase(ab, SPAWN.Takeoff.Hot)
     end
   end
   if not heloGrp then
     local landH = (launchCoord.GetLandHeight and launchCoord:GetLandHeight()) or 0
-    heloGrp = SPAWN:NewWithAlias(atkTpl, alias):SpawnFromVec3({ x = launchCoord.x, y = landH + 40, z = launchCoord.z })
+    heloGrp = SPAWN:NewWithAlias(atkTpl, alias):SpawnFromVec3({ x = launchCoord.x, y = landH + 60, z = launchCoord.z })
   end
   if not heloGrp then
     return false, nil, nil, "spawn_failed"
   end
 
-  local homeAb = nil
-  if launchZone.kind == "AIRBASE" and launchZone.airbase then
-    homeAb = launchZone.airbase
-  elseif launchZone.kind == "FARP" then
-    homeAb = AIRBASE:FindByName(launchZone.name)
-  end
+  local homeAb = spawnAb
   if not homeAb then
     local bestD = math.huge
     for _, z in ipairs(RD.ZoneList) do
@@ -6226,19 +6540,46 @@ function RD.DispatchHeloCAS(sideId, targetZone, battleCoord)
     end
   end
 
-  local fg = FLIGHTGROUP:New(heloGrp)
-  if homeAb and fg.SetHomebase then fg:SetHomebase(homeAb) end
-  if fg.SetDetection then fg:SetDetection(true) end
+  pcall(function()
+    if heloGrp.OptionROEOpenFire then heloGrp:OptionROEOpenFire() end
+    if heloGrp.OptionROTEvadeFire then heloGrp:OptionROTEvadeFire() end
+  end)
 
   local standoffDist = math.min(3500, math.max(1500, centerCoord:Get2DDistance(launchCoord) * 0.4))
   local hdgBack = centerCoord:HeadingTo(launchCoord)
   local hoverCoord = centerCoord:Translate(standoffDist, hdgBack)
-  local auftrag = AUFTRAG:NewHOVER(hoverCoord, 200, 900, 110, 500)
-  if auftrag.SetMissionSpeed then auftrag:SetMissionSpeed(110) end
-  if auftrag.SetMissionAltitude then auftrag:SetMissionAltitude(500) end
-  if auftrag.SetDuration then auftrag:SetDuration(1200) end
-  if ENUMS and ENUMS.ROE and auftrag.SetROE then auftrag:SetROE(ENUMS.ROE.OpenFire) end
-  if ENUMS and ENUMS.ROT and auftrag.SetROT then auftrag:SetROT(ENUMS.ROT.EvadeFire) end
+  local hoverLandH = (hoverCoord.GetLandHeight and hoverCoord:GetLandHeight()) or 0
+  local casAltAglM = 200 -- ~650 ft AGL for clear LOS over trees/terrain
+  local cruiseSpeedKmh = 160
+
+  local curCoord = heloGrp:GetCoordinate()
+  local curLandH = (curCoord and curCoord.GetLandHeight and curCoord:GetLandHeight()) or 0
+  local isAirborne = heloGrp.InAir and heloGrp:InAir() or false
+
+  local wpStart
+  if not isAirborne and spawnAb then
+    local abCoord = spawnAb:GetCoordinate()
+    wpStart = abCoord:WaypointAir(
+      COORDINATE.WaypointAltType.BARO,
+      COORDINATE.WaypointType.TakeOffParkingHot,
+      COORDINATE.WaypointAction.FromParkingAreaHot,
+      0,
+      true,
+      spawnAb
+    )
+  else
+    local startCoord = COORDINATE:NewFromVec3({ x = curCoord.x, y = curLandH + 80, z = curCoord.z })
+    wpStart = startCoord:WaypointAirTurningPoint(COORDINATE.WaypointAltType.BARO, cruiseSpeedKmh)
+  end
+
+  local orbitTask = heloGrp:TaskOrbitCircle(casAltAglM, 25, hoverCoord)
+  local wpHoverCoord = COORDINATE:NewFromVec3({ x = hoverCoord.x, y = hoverLandH + casAltAglM, z = hoverCoord.z })
+  local wpHover = wpHoverCoord:WaypointAirTurningPoint(
+    COORDINATE.WaypointAltType.BARO,
+    cruiseSpeedKmh,
+    orbitTask and { orbitTask } or {}
+  )
+  heloGrp:Route({ wpStart, wpHover })
 
   local function collectEnemyTicGroups()
     local list = {}
@@ -6269,42 +6610,125 @@ function RD.DispatchHeloCAS(sideId, targetZone, battleCoord)
     return list
   end
 
-  local feedTimer = nil
-  local function stopFeed()
-    if feedTimer then
-      pcall(function() feedTimer:Stop() end)
-      feedTimer = nil
+  local stopped = false
+  local arrived = false
+  local onStationUntil = nil
+  local distToHover = (curCoord and hoverCoord) and curCoord:Get2DDistance(hoverCoord) or 30000
+  local transitDeadline = timer.getTime() + math.max(1200, math.ceil((distToHover / 25) * 2 + 300))
+  local feedInterval = RD.CONFIG.HELO_CAS_FEED_SEC or 15
+  local reattackInterval = RD.CONFIG.HELO_CAS_REATTACK_SEC or 60
+  local lastFeedTime = 0
+  local lastAttackTime = 0
+  local casTimer = nil
+  local casHandle
+  local callbackFired = false
+
+  -- [RD] Notify RD_Missions (which stores this handle as m.auftrag) when the sortie
+  -- really ends, so the CAS mission leaves AI_ACTIVE and frees its slot.
+  local function fireCasCallback(eventName)
+    if callbackFired then return end
+    callbackFired = true
+    local fn = casHandle and casHandle[eventName]
+    if fn then
+      pcall(fn, casHandle, "Done", eventName, "Done")
     end
   end
 
-  function auftrag:OnAfterExecuting()
-    if fg.SetDetection then fg:SetDetection(true) end
-    if fg.SetDespawnAfterLanding then fg:SetDespawnAfterLanding() end
-    local function pushNextTarget()
-      if not heloGrp or not heloGrp.IsAlive or not heloGrp:IsAlive() then
-        stopFeed()
+  local function stopCas(sendRtb, outcome)
+    if stopped then return end
+    stopped = true
+    if casTimer then
+      pcall(function() casTimer:Stop() end)
+      casTimer = nil
+    end
+    if sendRtb and heloGrp and heloGrp.IsAlive and heloGrp:IsAlive() then
+      if homeAb then
+        local c = heloGrp:GetCoordinate()
+        local lh = (c and c.GetLandHeight and c:GetLandHeight()) or 0
+        local wpNow = COORDINATE:NewFromVec3({ x = c.x, y = lh + 100, z = c.z }):WaypointAirTurningPoint(COORDINATE.WaypointAltType.BARO, cruiseSpeedKmh)
+        local wpLand = homeAb:GetCoordinate():WaypointAirLanding(cruiseSpeedKmh, homeAb)
+        heloGrp:Route({ wpNow, wpLand })
+        TIMER:New(function()
+          pcall(function() if heloGrp and heloGrp:IsAlive() then heloGrp:Destroy() end end)
+        end):Start(600)
+      else
+        pcall(function() heloGrp:Destroy() end)
+      end
+    end
+    if outcome == "success" then
+      fireCasCallback("OnAfterSuccess")
+    elseif outcome == "failed" then
+      fireCasCallback("OnAfterFailed")
+    end
+    -- "cancel" comes from RD_Missions.cancelAuftrag/failMission itself: no callback needed.
+  end
+
+  casHandle = {
+    -- [RD] AUFTRAG-compatible surface expected by RD_Missions.ProcessBoardTick / cancelAuftrag
+    IsOver        = function(self) return stopped end,
+    IsPlanned     = function(self) return false end,
+    IsQueued      = function(self) return false end,
+    IsRequested   = function(self) return false end,
+    GetOpsGroups  = function(self) return {} end,
+    Cancel        = function(self) stopCas(true, "cancel") end,
+  }
+
+  casTimer = TIMER:New(function()
+    if stopped then return end
+    if not heloGrp or not heloGrp.IsAlive or not heloGrp:IsAlive() then
+      stopCas(false, "failed")
+      return
+    end
+    local now = timer.getTime()
+    local c = heloGrp:GetCoordinate()
+    if not arrived then
+      if now > transitDeadline then
+        logWarn("Helo CAS %s timed out in transit to %s", alias, targetZone and targetZone.name or "battle")
+        stopCas(true, "failed")
         return
       end
-      local enemies = collectEnemyTicGroups()
-      if #enemies > 0 and fg.EngageTarget then
-        local pick = enemies[math.random(1, #enemies)]
-        -- Briefly expose this specific target group so laser-guided CAS can lock while StormTrooper stays active
-        pcall(function() if pick.SetCommandInvisible then pick:SetCommandInvisible(false) end end)
-        pcall(function() fg:EngageTarget(pick) end)
+      if c and (c:Get2DDistance(hoverCoord) <= 1000 or c:Get2DDistance(centerCoord) <= standoffDist + 800) then
+        arrived = true
+        onStationUntil = now + (RD.CONFIG.HELO_CAS_STATION_SEC or 900)
+        logInfo("Helo CAS %s arrived on station (%s)", alias, targetZone and targetZone.name or "battle")
       end
     end
-    pushNextTarget()
-    feedTimer = TIMER:New(pushNextTarget)
-    feedTimer:Start(15, 15)
-  end
-  function auftrag:OnAfterSuccess() stopFeed() end
-  function auftrag:OnAfterFailed() stopFeed() end
-  function auftrag:OnAfterCancel() stopFeed() end
+    if arrived then
+      if onStationUntil and now > onStationUntil then
+        logInfo("Helo CAS %s completed station -> RTB", alias)
+        stopCas(true, "success")
+        return
+      end
+      if (now - lastFeedTime) >= feedInterval then
+        lastFeedTime = now
+        local enemies = collectEnemyTicGroups()
+        if #enemies > 0 then
+          local pick = enemies[math.random(1, #enemies)]
+          pcall(function()
+            if pick.CommandSetInvisible then
+              pick:CommandSetInvisible(false)
+            else
+              pick:SetCommand({ id = "SetInvisible", params = { value = false } })
+            end
+          end)
+          -- [RD] Do not re-push TaskAttackGroup every feed tick: it interrupts the
+          -- attack already in progress. Order a new attack at most every reattackInterval.
+          if (now - lastAttackTime) >= reattackInterval then
+            lastAttackTime = now
+            pcall(function()
+              local atkTask = heloGrp:TaskAttackGroup(pick)
+              if atkTask then heloGrp:PushTask(atkTask, 1) end
+            end)
+          end
+        end
+      end
+    end
+  end)
+  casTimer:Start(3, 3)
 
   RD.AttachCASSpotter(heloGrp)
-  fg:AddMission(auftrag)
-  logInfo("Helo CAS (hover+laser-feed) dispatched from %s (%s) -> %s", launchZone.name, sideName(sideId), targetZone and targetZone.name or "battle")
-  return true, auftrag, "CAS", launchZone.name
+  logInfo("Helo CAS (direct route + 200m AGL orbit + laser-feed) dispatched from %s (%s) -> %s", launchZone.name, sideName(sideId), targetZone and targetZone.name or "battle")
+  return true, casHandle, "CAS", launchZone.name
 end
 
 function RD.LaunchNeutralCapture(attacker, target)
@@ -6348,6 +6772,7 @@ function RD.LaunchNeutralCapture(attacker, target)
       end
       if mission.Cancel then mission:Cancel() end
     end)
+    if RD.RemoveActiveMission then RD.RemoveActiveMission(attacker, mission) end
     if success then
       logInfo("Neutral Capture WON: %s (%s) -> %s", attacker.name, sideName(attacker.owner), target.name)
       target.ops._allowCampaignCapture = true
@@ -6516,12 +6941,13 @@ function RD.ApplyPendingV2Restore()
           owner          = sz.activeBuild.owner or z.owner,
           ticksTotal     = sz.activeBuild.ticksTotal or 1,
           ticksRemaining = sz.activeBuild.ticksRemaining or 1,
+          cityName       = sz.activeBuild.cityName,
         } or nil
         z.buildQueue   = {}
         if type(sz.buildQueue) == "table" then
           for _, qi in ipairs(sz.buildQueue) do
             if type(qi) == "table" and qi.kind then
-              table.insert(z.buildQueue, { kind = qi.kind, level = qi.level, cost = qi.cost })
+              table.insert(z.buildQueue, { kind = qi.kind, level = qi.level, cost = qi.cost, cityName = qi.cityName })
             end
           end
         end
@@ -6529,8 +6955,9 @@ function RD.ApplyPendingV2Restore()
     end
   end
 
-  if type(saved.supplyMissions) == "table" then
-    for _, sm in ipairs(saved.supplyMissions) do
+  local savedSupply = saved.supplyMissionsState or saved.supplyMissions
+  if type(savedSupply) == "table" then
+    for _, sm in ipairs(savedSupply) do
       if type(sm) == "table" and sm.from and sm.to and (sm.amount or 0) > 0 then
         RD._NextSupplyMissionId = (RD._NextSupplyMissionId or 0) + 1
         table.insert(RD.SupplyMissions, {
@@ -7080,6 +7507,7 @@ end
 
 function RD.EconomyTick()
   RD._InEconomyTick = true
+  RD.PruneDeliveredConvoyGroups()
   RD.ApplyPendingV2Restore()
   RD.EconomyTime = RD.EconomyTime + RD.CONFIG.HEARTBEAT_SEC
   RD.HeartbeatTicks = RD.HeartbeatTicks + 1
@@ -7393,6 +7821,7 @@ function RD.EconomyTick()
             owner          = z.owner,
             ticksTotal     = ticksTotal,
             ticksRemaining = ticksTotal,
+            cityName       = nextItem.cityName,
           }
           if nextItem.kind == "SAM" then
             sideSamCounts[z.owner][nextItem.level] = (sideSamCounts[z.owner][nextItem.level] or 0) + 1
@@ -7472,106 +7901,190 @@ function RD.GetCommandsFilePath()
   return dir .. "RealismoDinamico_Commands.json"
 end
 
-function RD.ProcessWebCommands()
-  if not RD.PersistenceEnabled or not io or not lfs then return end
-  local path = RD.GetCommandsFilePath()
-  local attr = lfs.attributes and lfs.attributes(path)
-  if not attr or (attr.size or 0) <= 20 or (attr.modification and attr.modification == RD._LastWebCmdMtime) then
-    return
-  end
-  RD._LastWebCmdMtime = attr.modification
-  local f = io.open(path, "r")
-  if not f then return end
-  local raw = f:read("*a")
-  f:close()
-  if not raw or raw == "" then return end
+-- [RD] Race-free inbox shared with tools/voice_bridge.py (inbox_dir_for): one immutable
+-- JSON file per batch written atomically with os.replace; DCS consumes and removes them.
+function RD.GetCommandsInboxDir()
+  local dir = (lfs and lfs.writedir) and (lfs.writedir() .. "Missions/Saves/") or ""
+  return dir .. "RealismoDinamico_Commands.d"
+end
 
-  local okDec, decoded = pcall(JSON.decode, raw)
-  if not okDec or type(decoded) ~= "table" or type(decoded.commands) ~= "table" or #decoded.commands == 0 then
-    return
-  end
-
+local function applyWebCommand(cmd)
+  if type(cmd) ~= "table" then return false end
   local changed = false
-  local maxId = RD._LastWebCmdId or 0
-  for _, cmd in ipairs(decoded.commands) do
-    local cid = tonumber(cmd.id) or 0
-    if cid > maxId then
-      maxId = cid
-      local act = tostring(cmd.action or "")
-      if act == "transfer_supply" then
-        local fz = RD.Zones and RD.Zones[cmd.from]
-        local tz = RD.Zones and RD.Zones[cmd.to]
-        local amt = math.floor(tonumber(cmd.amount) or 0)
-        if fz and tz and fz ~= tz and fz.owner == tz.owner and amt > 0 and (fz.supply or 0) >= amt then
-          if cmd.method == "airlift" then
-            fz.supply = math.max(0, (fz.supply or 0) - amt)
-            tz.supply = math.min(RD.CONFIG.MAX_SUPPLY, (tz.supply or 0) + amt)
-            updateZoneLowSupply(fz)
-            updateZoneLowSupply(tz)
-            logEconomy("zone=%s event=WEB_CMD action=transfer_supply method=airlift target=%s amount=%d", fz.name, tz.name, amt)
-          else
-            dispatchPhysicalSupply(fz, tz, amt)
-            logEconomy("zone=%s event=WEB_CMD action=transfer_supply method=convoy target=%s amount=%d", fz.name, tz.name, amt)
-          end
-          changed = true
+  local act = tostring(cmd.action or "")
+  if act == "transfer_supply" then
+    local fz = RD.Zones and RD.Zones[cmd.from]
+    local tz = RD.Zones and RD.Zones[cmd.to]
+    local amt = math.floor(tonumber(cmd.amount) or 0)
+    if fz and tz and fz ~= tz and fz.owner == tz.owner and amt > 0 and (fz.supply or 0) >= amt then
+      if cmd.method == "airlift" then
+        fz.supply = math.max(0, (fz.supply or 0) - amt)
+        tz.supply = math.min(RD.CONFIG.MAX_SUPPLY, (tz.supply or 0) + amt)
+        updateZoneLowSupply(fz)
+        updateZoneLowSupply(tz)
+        logEconomy("zone=%s event=WEB_CMD action=transfer_supply method=airlift target=%s amount=%d", fz.name, tz.name, amt)
+      else
+        dispatchPhysicalSupply(fz, tz, amt)
+        logEconomy("zone=%s event=WEB_CMD action=transfer_supply method=convoy target=%s amount=%d", fz.name, tz.name, amt)
+      end
+      changed = true
+    end
+  elseif act == "set_mode" then
+    local z = RD.Zones and RD.Zones[cmd.zone]
+    if z then
+      local m = cmd.mode
+      z.modeOverride = (m == "Normal" or m == "Supply" or m == "Export") and m or nil
+      logEconomy("zone=%s event=WEB_CMD action=set_mode mode=%s", z.name, tostring(z.modeOverride or "Auto"))
+      changed = true
+    end
+  elseif act == "repair_sam" or act == "upgrade_sam" then
+    local z = RD.Zones and RD.Zones[cmd.zone]
+    if z and (z.owner == coalition.side.BLUE or z.owner == coalition.side.RED) and not z.activeBuild then
+      local lvl = (act == "repair_sam") and (z.samLevel or 1) or ((z.samLevel or 0) + 1)
+      local maxLvl = RD.CONFIG.SAM_MAX_LEVEL[z.kind] or 0
+      local allowed = (lvl >= 1 and lvl <= maxLvl)
+      if allowed and act ~= "repair_sam" then
+        -- [RD] enforce the same per-side SAM caps as the economy build queue
+        local sideCap = (RD.CONFIG.SAM_SIDE_CAP and RD.CONFIG.SAM_SIDE_CAP[lvl]) or 99
+        local sideCounts = countSideSAMs(z.owner)
+        if (sideCounts[lvl] or 0) >= sideCap then
+          logEconomy("zone=%s event=WEB_CMD action=%s rejected=side_cap level=%d cap=%d", z.name, act, lvl, sideCap)
+          allowed = false
         end
-      elseif act == "set_mode" then
-        local z = RD.Zones and RD.Zones[cmd.zone]
-        if z then
-          local m = cmd.mode
-          z.modeOverride = (m == "Normal" or m == "Supply" or m == "Export") and m or nil
-          logEconomy("zone=%s event=WEB_CMD action=set_mode mode=%s", z.name, tostring(z.modeOverride or "Auto"))
-          changed = true
-        end
-      elseif act == "repair_sam" or act == "upgrade_sam" then
-        local z = RD.Zones and RD.Zones[cmd.zone]
-        if z and (z.owner == coalition.side.BLUE or z.owner == coalition.side.RED) and not z.activeBuild then
-          local lvl = (act == "repair_sam") and (z.samLevel or 1) or ((z.samLevel or 0) + 1)
-          local maxLvl = RD.CONFIG.SAM_MAX_LEVEL[z.kind] or 0
-          if lvl >= 1 and lvl <= maxLvl then
-            local fullCost = RD.CONFIG.SAM_COSTS[lvl] or 5000
-            local cost = (act == "repair_sam") and math.max(1000, math.floor(fullCost * 0.5)) or fullCost
-            if (z.supply or 0) >= cost then
-              z.supply = math.max(0, z.supply - cost)
-              local ticks = computeBuildTicks(cost)
-              z.activeBuild = {
-                kind           = (act == "repair_sam") and "SAM_REPAIR" or "SAM",
-                level          = lvl,
-                cost           = cost,
-                owner          = z.owner,
-                ticksTotal     = ticks,
-                ticksRemaining = ticks,
-              }
-              logEconomy("zone=%s event=WEB_CMD action=%s level=%d cost=%d", z.name, act, lvl, cost)
-              changed = true
-            end
-          end
-        end
-      elseif act == "launch_cap" then
-        local z = RD.Zones and RD.Zones[cmd.zone]
-        if z and (z.owner == coalition.side.BLUE or z.owner == coalition.side.RED) and RD.Missions and RD.Missions.AddMission then
-          RD.Missions.AddMission(z.owner, "CAP", z, z.name, z.coord,
-            string.format("CAP: Commander priority over %s", z.name), 0)
-          logEconomy("zone=%s event=WEB_CMD action=launch_cap", z.name)
+      end
+      if allowed then
+        -- [RD] apply the side's CITY comms upgrade SAM discount (samCostMult) as in selectNextBuildItem
+        local samMult = (RD.SideBonuses and RD.SideBonuses[z.owner] and RD.SideBonuses[z.owner].samCostMult) or 1
+        local fullCost = math.floor((RD.CONFIG.SAM_COSTS[lvl] or 5000) * samMult)
+        local cost = (act == "repair_sam") and math.max(1000, math.floor(fullCost * 0.5)) or fullCost
+        if (z.supply or 0) >= cost then
+          z.supply = math.max(0, z.supply - cost)
+          local ticks = computeBuildTicks(cost)
+          z.activeBuild = {
+            kind           = (act == "repair_sam") and "SAM_REPAIR" or "SAM",
+            level          = lvl,
+            cost           = cost,
+            owner          = z.owner,
+            ticksTotal     = ticks,
+            ticksRemaining = ticks,
+          }
+          logEconomy("zone=%s event=WEB_CMD action=%s level=%d cost=%d", z.name, act, lvl, cost)
           changed = true
         end
       end
     end
+  elseif act == "launch_cap" then
+    local z = RD.Zones and RD.Zones[cmd.zone]
+    if z and (z.owner == coalition.side.BLUE or z.owner == coalition.side.RED) and RD.Missions and RD.Missions.AddMission then
+      RD.Missions.AddMission(z.owner, "CAP", z, z.name, z.coord,
+        string.format("CAP: Commander priority over %s", z.name), 0)
+      logEconomy("zone=%s event=WEB_CMD action=launch_cap", z.name)
+      changed = true
+    end
+  elseif act == "radio_say" then
+    local txt = tostring(cmd.text or "")
+    if txt ~= "" and RD.Radio and RD.Radio.Say then
+      local sideId = (cmd.side == "RED" or tonumber(cmd.side) == coalition.side.RED)
+        and coalition.side.RED or coalition.side.BLUE
+      local role = (cmd.role == "AWACS") and "AWACS" or "GROUND"
+      RD.Radio.Say(sideId, role, txt, cmd.dedupeKey, tonumber(cmd.dedupeSec))
+      logEconomy("event=WEB_CMD action=radio_say side=%d role=%s", sideId, role)
+    end
+  end
+  return changed
+end
+
+function RD.ProcessWebCommands()
+  if not RD.PersistenceEnabled or not io or not lfs then return end
+  local path = RD.GetCommandsFilePath()
+  local changed = false
+
+  -- 1) Inbox directory (race-free path used by voice_bridge.py). Each file is a
+  --    finished batch; never skip by id (two processes can interleave ids), process
+  --    every unprocessed file once and delete it.
+  local inbox = RD.GetCommandsInboxDir()
+  local inboxAttr = lfs.attributes and lfs.attributes(inbox)
+  if inboxAttr and inboxAttr.mode == "directory" then
+    local files = {}
+    local okDir, iter = pcall(lfs.dir, inbox)
+    if okDir and iter then
+      for fname in iter do
+        if fname ~= "." and fname ~= ".." and fname:sub(-5) == ".json" then
+          table.insert(files, fname)
+        end
+      end
+    end
+    if #files > 0 then
+      table.sort(files)
+      RD._ProcessedCmdFiles = RD._ProcessedCmdFiles or {}
+      local present = {}
+      for _, fname in ipairs(files) do
+        present[fname] = true
+        if not RD._ProcessedCmdFiles[fname] then
+          RD._ProcessedCmdFiles[fname] = true
+          local full = inbox .. "/" .. fname
+          local f = io.open(full, "r")
+          if f then
+            local raw = f:read("*a")
+            f:close()
+            local okDec, decoded = pcall(JSON.decode, raw)
+            if okDec and type(decoded) == "table" and type(decoded.commands) == "table" then
+              for _, cmd in ipairs(decoded.commands) do
+                if type(cmd) == "table" then
+                  local cid = tonumber(cmd.id) or 0
+                  if cid > (RD._LastWebCmdId or 0) then RD._LastWebCmdId = cid end
+                  if applyWebCommand(cmd) then changed = true end
+                end
+              end
+            else
+              logWarn("ProcessWebCommands: invalid inbox file %s: %s", tostring(fname), tostring(decoded))
+            end
+          end
+          pcall(os.remove, full)
+        end
+      end
+      for fname in pairs(RD._ProcessedCmdFiles) do
+        if not present[fname] then RD._ProcessedCmdFiles[fname] = nil end
+      end
+    end
   end
 
-  RD._LastWebCmdId = maxId
-  -- Clear processed commands atomically
-  pcall(function()
-    local tmp = path .. ".tmp"
-    local wf = assert(io.open(tmp, "w"))
-    wf:write('{"commands":[]}')
-    wf:close()
-    os.remove(path)
-    assert(os.rename(tmp, path))
-  end)
-
-  local clearAttr = lfs.attributes and lfs.attributes(path)
-  if clearAttr then RD._LastWebCmdMtime = clearAttr.modification end
+  -- 2) Legacy single-file path (kept for backward compatibility, id-based dedupe)
+  local attr = lfs.attributes and lfs.attributes(path)
+  if attr and (attr.size or 0) > 20 and not (attr.modification and attr.modification == RD._LastWebCmdMtime) then
+    RD._LastWebCmdMtime = attr.modification
+    local f = io.open(path, "r")
+    local raw = nil
+    if f then
+      raw = f:read("*a")
+      f:close()
+    end
+    if raw and raw ~= "" then
+      local okDec, decoded = pcall(JSON.decode, raw)
+      if okDec and type(decoded) == "table" and type(decoded.commands) == "table" and #decoded.commands > 0 then
+        local maxId = RD._LastWebCmdId or 0
+        for _, cmd in ipairs(decoded.commands) do
+          local cid = tonumber(cmd.id) or 0
+          if cid > maxId then
+            maxId = cid
+            if applyWebCommand(cmd) then changed = true end
+          end
+        end
+        RD._LastWebCmdId = maxId
+        -- Clear processed legacy commands atomically (no Python writer touches this file anymore)
+        pcall(function()
+          local tmp = path .. ".tmp"
+          local wf = assert(io.open(tmp, "w"))
+          wf:write('{"commands":[]}')
+          wf:close()
+          os.remove(path)
+          assert(os.rename(tmp, path))
+        end)
+        local clearAttr = lfs.attributes and lfs.attributes(path)
+        if clearAttr then RD._LastWebCmdMtime = clearAttr.modification end
+      end
+    end
+  end
 
   if changed then
     RD.UpdateMapLabels()
@@ -7702,7 +8215,7 @@ function RD.BuildDebugMenu()
         b.ownedCount or 0, b.incomeMult or 1.0,
         math.floor(RD.ExportPool[sideId] or 0), cap,
         b.c1, b.c2, b.c3, b.c4,
-        math.max(50, RD.CONFIG.ATTACK_SUPPLY_COST - b.attackDiscount),
+        math.max(5000, RD.CONFIG.ATTACK_SUPPLY_COST - b.attackDiscount),
         math.max(0.15, RD.CONFIG.TIC_STRENGTH_THRESHOLD - b.ticBonus),
         b.samCostMult * 100,
         RD.CONFIG.MAX_ATTACKS_PER_SIDE + b.extraAttacks
@@ -7731,6 +8244,26 @@ function RD.BuildDebugMenu()
     else
       trigger.action.outTextForCoalition(gmSide, "[CAMPAIGN] Persistence disabled or os.remove unavailable.", 8)
     end
+  end)
+
+  MENU_COALITION_COMMAND:New(gmSide, "Test Radio AWACS BLUE (251.0 AM)", root, function()
+    local ok = RD.Radio and RD.Radio.TestAWACS and RD.Radio.TestAWACS(coalition.side.BLUE)
+    trigger.action.outTextForCoalition(gmSide, "[CAMPAIGN] Radio AWACS BLUE test: " .. tostring(ok), 5)
+  end)
+
+  MENU_COALITION_COMMAND:New(gmSide, "Test Radio AWACS RED (251.0 AM)", root, function()
+    local ok = RD.Radio and RD.Radio.TestAWACS and RD.Radio.TestAWACS(coalition.side.RED)
+    trigger.action.outTextForCoalition(gmSide, "[CAMPAIGN] Radio AWACS RED test: " .. tostring(ok), 5)
+  end)
+
+  MENU_COALITION_COMMAND:New(gmSide, "Test Radio GROUND BLUE (124.0 AM)", root, function()
+    local ok = RD.Radio and RD.Radio.TestGround and RD.Radio.TestGround(coalition.side.BLUE)
+    trigger.action.outTextForCoalition(gmSide, "[CAMPAIGN] Radio GROUND BLUE test: " .. tostring(ok), 5)
+  end)
+
+  MENU_COALITION_COMMAND:New(gmSide, "Test Radio GROUND RED (124.0 AM)", root, function()
+    local ok = RD.Radio and RD.Radio.TestGround and RD.Radio.TestGround(coalition.side.RED)
+    trigger.action.outTextForCoalition(gmSide, "[CAMPAIGN] Radio GROUND RED test: " .. tostring(ok), 5)
   end)
 
   MENU_COALITION_COMMAND:New(gmSide, "Force Capture First Enemy Zone (Blue)", root, function()
@@ -7948,7 +8481,19 @@ function RD.UpdateCarriers(savedCarriers)
     local station = tplName and RD.ComputeCarrierStation(sideId, otherStation)
     local entry = RD.Carriers[sideId]
 
-    if not entry and station then
+    -- [RD] if the carrier was sunk, stop its AIRWING (internal timers) and release the entry
+    if entry and entry.group and not entry.group:IsAlive() then
+      if entry.airwing then pcall(function() entry.airwing:Stop() end) end
+      RD.Carriers[sideId] = nil
+      entry = nil
+      RD._CarrierRespawnAfter = RD._CarrierRespawnAfter or {}
+      RD._CarrierRespawnAfter[sideId] = timer.getTime() + (RD.CONFIG.CARRIER_RESPAWN_SEC or 1800)
+      logInfo("Carrier %s lost; AIRWING stopped and entry cleared (respawn cooldown active).", sTag)
+    end
+    local respawnAfter = RD._CarrierRespawnAfter and RD._CarrierRespawnAfter[sideId]
+    local canRespawn = (not respawnAfter) or (timer.getTime() >= respawnAfter)
+
+    if not entry and station and canRespawn then
       local liveGrp = GROUP:FindByName(tplName)
       local isLiveME = liveGrp and liveGrp:IsAlive()
       local grp = liveGrp
@@ -7998,7 +8543,7 @@ function RD.UpdateCarriers(savedCarriers)
               { role = "CAP",    tpl = cAir.CAP    or RD.Templates.cap[sideId] or (sideCfg and sideCfg.capTemplate), isDeck = (cAir.CAP ~= nil),    attr = GROUP.Attribute.AIR_FIGHTER, caps = { AUFTRAG.Type.CAP, AUFTRAG.Type.INTERCEPT }, cnt = 4 },
               { role = "SEAD",   tpl = cAir.SEAD   or RD.Templates.sead[sideId],                                       isDeck = (cAir.SEAD ~= nil),   attr = GROUP.Attribute.AIR_ATTACK,  caps = { AUFTRAG.Type.SEAD },   cnt = 2 },
               { role = "STRIKE", tpl = cAir.STRIKE or RD.Templates.strike[sideId],                                     isDeck = (cAir.STRIKE ~= nil), attr = GROUP.Attribute.AIR_ATTACK,  caps = { AUFTRAG.Type.STRIKE, AUFTRAG.Type.BOMBING }, cnt = 2 },
-              { role = "CAS",    tpl = cAir.CAS    or RD.Templates.cas[sideId],                                        isDeck = (cAir.CAS ~= nil),    attr = GROUP.Attribute.AIR_ATTACK,  caps = { AUFTRAG.Type.CAS, AUFTRAG.Type.CASENHANCED }, cnt = 2 },
+              { role = "CAS",    tpl = cAir.CAS    or RD.Templates.cas[sideId],                                        isDeck = (cAir.CAS ~= nil),    attr = GROUP.Attribute.AIR_ATTACK,  caps = { AUFTRAG.Type.CAS, AUFTRAG.Type.CASENHANCED, AUFTRAG.Type.BAI }, cnt = 2 },
             }
             for _, cr in ipairs(carrierRoles) do
               if cr.tpl and _DATABASE and _DATABASE.Templates and _DATABASE.Templates.Groups and _DATABASE.Templates.Groups[cr.tpl] then
@@ -8011,9 +8556,11 @@ function RD.UpdateCarriers(savedCarriers)
                 end
                 sq:SetDespawnAfterLanding(true)
                 sq:SetAttribute(cr.attr)
-                sq:AddMissionCapability(cr.caps, 80)
+                -- [RD] match land airbases (100/100): at 80/80 the carrier scored 40 pts below every
+                -- land squadron in LEGION.CalculateAssetMissionScore and was rarely recruited.
+                sq:AddMissionCapability(cr.caps, 100)
                 aw:AddSquadron(sq)
-                aw:NewPayload(cr.tpl, -1, cr.caps, 80)
+                aw:NewPayload(cr.tpl, -1, cr.caps, 100)
               end
             end
             chief:AddLegion(aw)
@@ -8268,6 +8815,13 @@ function RD.Start()
         RD.CTLD.RestoreState(saved.ctld)
       end
     end
+    if not (RD.Radio and RD.Radio.Init) and lfs and lfs.writedir then
+      local radioPath = lfs.writedir() .. [[Missions\RealismoDinamico\RD_Radio.lua]]
+      pcall(dofile, radioPath)
+    end
+    if RD.Radio and RD.Radio.Init then
+      RD.Radio.Init()
+    end
     logInfo("Staggered startup hydration complete (%d deferred zones restored).", #deferredZones)
   end
 
@@ -8310,7 +8864,13 @@ function RD.Start()
   end)
   RD.EconomyTimer:Start(RD.CONFIG.HEARTBEAT_SEC, RD.CONFIG.HEARTBEAT_SEC)
   if RD.PersistenceEnabled then
-    RD.WebCmdTimer = TIMER:New(RD.ProcessWebCommands)
+    -- [RD] never let a command-processing error kill the web/voice polling timer
+    RD.WebCmdTimer = TIMER:New(function()
+      local ok, err = pcall(RD.ProcessWebCommands)
+      if not ok then
+        logWarn("ProcessWebCommands error (timer kept alive): %s", tostring(err))
+      end
+    end)
     RD.WebCmdTimer:Start(5, 5)
   end
 
