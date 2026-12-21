@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RealismoDinamico 1.0 — TacMap 3D C4ISR</title>
+  <style>
+    :root {
+      --bg: #050811;
+      --panel: rgba(10, 16, 28, 0.84);
+      --border: rgba(56, 189, 248, 0.25);
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --blue: #3b82f6;
+      --red: #ef4444;
+      --cyan: #06b6d4;
+      --amber: #f59e0b;
+      --green: #10b981;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: radial-gradient(circle at 50% 45%, #0c172a 0%, #050811 75%);
+      color: var(--text);
+      height: 100vh;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      height: 50px;
+      padding: 0 16px;
+      background: rgba(7, 11, 19, 0.9);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      z-index: 20;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 13px;
+      letter-spacing: 0.6px;
+    }
+    .nav-btn {
+      color: var(--muted);
+      text-decoration: none;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 6px;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      background: rgba(15, 23, 42, 0.7);
+      cursor: pointer;
+    }
+    .nav-btn:hover { color: var(--text); border-color: var(--cyan); }
+    .nav-btn.active { color: #fff; border-color: var(--cyan); background: rgba(6, 182, 212, 0.2); }
+    .hud {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .hud strong { color: var(--text); }
+    #viewport {
+      flex: 1;
+      position: relative;
+      overflow: hidden;
+    }
+    #labels {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      overflow: hidden;
+      z-index: 5;
+    }
+    .zone-label {
+      position: absolute;
+      transform: translate(-50%, -100%);
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: rgba(5, 8, 17, 0.78);
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      white-space: nowrap;
+      text-shadow: 0 1px 2px #000;
+    }
+    .zone-label.blue { border-color: rgba(59, 130, 246, 0.6); color: #93c5fd; }
+    .zone-label.red { border-color: rgba(239, 68, 68, 0.6); color: #fca5a5; }
+    .zone-label.iso { border-color: rgba(245, 158, 11, 0.8); color: #fde68a; }
+
+    #calibPanel {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      width: 265px;
+      padding: 12px 14px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      backdrop-filter: blur(10px);
+      z-index: 15;
+      font-size: 11.5px;
+      display: none;
+    }
+    #calibPanel.open { display: block; }
+    #calibPanel h3 {
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.8px;
+      color: var(--cyan);
+      margin-bottom: 10px;
+    }
+    .ctrl-row {
+      margin-bottom: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .ctrl-row label {
+      display: flex;
+      justify-content: space-between;
+      color: var(--muted);
+    }
+    .ctrl-row input[type="range"] { width: 100%; accent-color: var(--cyan); }
+    .btn-row { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+
+    #inspector {
+      position: absolute;
+      bottom: 14px;
+      left: 14px;
+      min-width: 250px;
+      max-width: 340px;
+      padding: 12px 14px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      backdrop-filter: blur(10px);
+      z-index: 15;
+      font-size: 12px;
+      display: none;
+    }
+    #inspector h4 { font-size: 14px; margin-bottom: 6px; }
+    #inspector .meta { color: var(--muted); line-height: 1.5; }
+    #loading {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      color: var(--cyan);
+      background: rgba(5, 8, 17, 0.75);
+      z-index: 30;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <a class="nav-btn" href="/">&larr; Inicio</a>
+      <a class="nav-btn" href="/tacmap">2D</a>
+      <span class="nav-btn active">3D C4ISR</span>
+      <span>REALISMODINAMICO 1.0</span>
+    </div>
+    <div class="hud">
+      <span>Zonas: <strong id="hudZones">—</strong></span>
+      <span>RAAS: <strong id="hudRaas">—</strong></span>
+      <span>Unidades: <strong id="hudUnits">—</strong></span>
+      <button class="nav-btn" id="btnLabels">Etiquetas: ON</button>
+      <button class="nav-btn" id="btnCalib">Calibrar STL</button>
+    </div>
+  </header>
+
+  <div id="viewport">
+    <div id="labels"></div>
+    <div id="loading">Cargando malla 3D del Cáucaso (terrain-7172.stl)...</div>
+
+    <div id="calibPanel">
+      <h3>Calibración Terreno STL</h3>
+      <div class="ctrl-row">
+        <label><span>Escala Altura</span><span id="valZScale">1.2</span></label>
+        <input id="inZScale" type="range" min="0.2" max="4.0" step="0.1" value="1.2" />
+      </div>
+      <div class="ctrl-row">
+        <label><span>Escala X</span><span id="valXScale">1.00</span></label>
+        <input id="inXScale" type="range" min="0.5" max="1.6" step="0.01" value="1.00" />
+      </div>
+      <div class="ctrl-row">
+        <label><span>Escala Z</span><span id="valWScale">1.00</span></label>
+        <input id="inWScale" type="range" min="0.5" max="1.6" step="0.01" value="1.00" />
+      </div>
+      <div class="ctrl-row">
+        <label><span>Offset X</span><span id="valXOff">0</span></label>
+        <input id="inXOff" type="range" min="-30" max="30" step="0.5" value="0" />
+      </div>
+      <div class="ctrl-row">
+        <label><span>Offset Z</span><span id="valZOff">0</span></label>
+        <input id="inZOff" type="range" min="-30" max="30" step="0.5" value="0" />
+      </div>
+      <div class="btn-row">
+        <button class="nav-btn" id="btnRot">Rotar 90°</button>
+        <button class="nav-btn" id="btnFlipX">Flip X</button>
+        <button class="nav-btn" id="btnResetCalib">Reset</button>
+      </div>
+    </div>
+
+    <div id="inspector">
+      <h4 id="inspTitle">—</h4>
+      <div class="meta" id="inspMeta"></div>
+    </div>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+    import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+    import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+    import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+    const viewport = document.getElementById('viewport');
+    const labelsEl = document.getElementById('labels');
+    const loadingEl = document.getElementById('loading');
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x050811);
+    scene.fog = new THREE.FogExp2(0x050811, 0.0045);
+
+    const camera = new THREE.PerspectiveCamera(45, viewport.clientWidth / viewport.clientHeight, 0.1, 800);
+    camera.position.set(0, 62, 68);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setSize(viewport.clientWidth, viewport.clientHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    viewport.appendChild(renderer.domElement);
+
+    const composer = new EffectComposer(renderer);
+    composer.addPass(new RenderPass(scene, camera));
+    const bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(viewport.clientWidth, viewport.clientHeight),
+      0.75, 0.45, 0.65
+    );
+    composer.addPass(bloomPass);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.06;
+    controls.maxPolarAngle = Math.PI * 0.47;
+    controls.minDistance = 15;
+    controls.maxDistance = 190;
+
+    scene.add(new THREE.AmbientLight(0x334155, 1.4));
+    const dirLight = new THREE.DirectionalLight(0x38bdf8, 1.6);
+    dirLight.position.set(40, 80, 30);
+    scene.add(dirLight);
+
+    // Subtle tactical grid
+    const grid = new THREE.GridHelper(160, 40, 0x1e293b, 0x0f172a);
+    grid.position.y = -0.2;
+    scene.add(grid);
+
+    // World mapping: DCS Caucasus bounds -> 3D scene [-50..50] x [-30..30]
+    let dcsBounds = { minX: -359065, maxX: 51685, minZ: 203128, maxZ: 943148 };
+    const WORLD_W = 100; // East-West (DCS Z)
+    const WORLD_D = 56;  // North-South (DCS X)
+
+    function dcsToScene(wx, wz, y = 0.8) {
+      const u = (wz - dcsBounds.minZ) / Math.max(1, dcsBounds.maxZ - dcsBounds.minZ);
+      const v = (wx - dcsBounds.minX) / Math.max(1, dcsBounds.maxX - dcsBounds.minX);
+      return new THREE.Vector3((u - 0.5) * WORLD_W, y, (0.5 - v) * WORLD_D);
+    }
+
+    // Terrain group
+    const terrainGroup = new THREE.Group();
+    scene.add(terrainGroup);
+    let terrainMesh = null;
+    let terrainWire = null;
+    let baseBox = null;
+
+    const calib = JSON.parse(localStorage.getItem('rd_tacmap3d_calib_v2') || 'null') || {
+      zScale: 1.2, xScale: 1.0, wScale: 1.0, xOff: 0, zOff: 0, rot90: 0, flipX: false
+    };
+
+    const heightRay = new THREE.Raycaster();
+    const downDir = new THREE.Vector3(0, -1, 0);
+    function sampleTerrainY(wx, wz, fallback = 0.5) {
+      if (!terrainMesh) return fallback;
+      heightRay.set(new THREE.Vector3(wx, 50, wz), downDir);
+      const hits = heightRay.intersectObject(terrainMesh, false);
+      return hits.length ? hits[0].point.y : fallback;
+    }
+
+    function applyCalib() {
+      if (!terrainMesh || !baseBox) return;
+      const size = new THREE.Vector3();
+      baseBox.getSize(size);
+      const rotRad = (calib.rot90 % 4) * (Math.PI / 2);
+      const isOdd = (calib.rot90 % 2) === 1;
+      const spanX = isOdd ? size.y : size.x;
+      const spanZ = isOdd ? size.x : size.y;
+      const sx = (WORLD_W / Math.max(0.01, spanX)) * calib.xScale * (calib.flipX ? -1 : 1);
+      const sz = (WORLD_D / Math.max(0.01, spanZ)) * calib.wScale;
+
+      terrainGroup.rotation.set(-Math.PI / 2, 0, rotRad);
+      terrainGroup.scale.set(sx, sz, calib.zScale);
+      terrainGroup.position.set(calib.xOff, 0, calib.zOff);
+      terrainGroup.updateMatrixWorld(true);
+
+      document.getElementById('valZScale').textContent = calib.zScale.toFixed(1);
+      document.getElementById('valXScale').textContent = calib.xScale.toFixed(2);
+      document.getElementById('valWScale').textContent = calib.wScale.toFixed(2);
+      document.getElementById('valXOff').textContent = calib.xOff.toFixed(1);
+      document.getElementById('valZOff').textContent = calib.zOff.toFixed(1);
+      localStorage.setItem('rd_tacmap3d_calib_v2', JSON.stringify(calib));
+    }
+
+    const stlLoader = new STLLoader();
+    stlLoader.load('/static/terrain-7172.stl', (geom) => {
+      geom.computeVertexNormals();
+      geom.computeBoundingBox();
+      const center = new THREE.Vector3();
+      geom.boundingBox.getCenter(center);
+      geom.translate(-center.x, -center.y, -geom.boundingBox.min.z);
+      geom.computeBoundingBox();
+      baseBox = geom.boundingBox.clone();
+
+      const solidMat = new THREE.MeshStandardMaterial({
+        color: 0x0b1528,
+        roughness: 0.85,
+        metalness: 0.25,
+        flatShading: true,
+      });
+      terrainMesh = new THREE.Mesh(geom, solidMat);
+      terrainGroup.add(terrainMesh);
+
+      const wireMat = new THREE.MeshBasicMaterial({
+        color: 0x1e40af,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.28,
+      });
+      terrainWire = new THREE.Mesh(geom, wireMat);
+      terrainWire.position.z = 0.015;
+      terrainGroup.add(terrainWire);
+
+      applyCalib();
+      loadingEl.style.display = 'none';
+      refreshState();
+    }, undefined, (err) => {
+      loadingEl.textContent = 'Error cargando terrain-7172.stl: ' + err;
+    });
+
+    // Dynamic overlay groups
+    const staticMapGroup = new THREE.Group();
+    const liveGroup = new THREE.Group();
+    scene.add(staticMapGroup);
+    scene.add(liveGroup);
+
+    let showLabels = true;
+    let labelItems = [];
+    const clickableMeshes = [];
+
+    async function loadMapData() {
+      try {
+        const res = await fetch('/api/mapdata');
+        const md = await res.json();
+        if (md.bounds) dcsBounds = md.bounds;
+
+        // Retribution roads
+        const roads = (md.retribution_roads && md.retribution_roads.edges) || [];
+        if (roads.length) {
+          const pts = [];
+          for (const e of roads) {
+            if (e.length >= 2) {
+              const a = dcsToScene(e[0][0], e[0][1], 0.45);
+              const b = dcsToScene(e[1][0], e[1][1], 0.45);
+              pts.push(a, b);
+            }
+          }
+          const roadGeom = new THREE.BufferGeometry().setFromPoints(pts);
+          staticMapGroup.add(new THREE.LineSegments(
+            roadGeom,
+            new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.16 })
+          ));
+        }
+
+        // Zone edges
+        const edges = md.zone_edges || [];
+        if (edges.length) {
+          const pts = [];
+          for (const e of edges) {
+            if (e.a && e.b) {
+              pts.push(dcsToScene(e.a[0], e.a[1], 0.6), dcsToScene(e.b[0], e.b[1], 0.6));
+            }
+          }
+          if (pts.length) {
+            staticMapGroup.add(new THREE.LineSegments(
+              new THREE.BufferGeometry().setFromPoints(pts),
+              new THREE.LineBasicMaterial({ color: 0xa855f7, transparent: true, opacity: 0.35 })
+            ));
+          }
+        }
+      } catch (e) {}
+    }
+
+    function clearGroup(g) {
+      while (g.children.length) {
+        const c = g.children.pop();
+        if (c.geometry) c.geometry.dispose();
+        if (c.material) c.material.dispose();
+      }
+    }
+
+    async function refreshState() {
+      try {
+        const res = await fetch('/api/state', { cache: 'no-store' });
+        const data = await res.json();
+        clearGroup(liveGroup);
+        clickableMeshes.length = 0;
+        labelItems = [];
+
+        const zones = data.zones || {};
+        let blue = 0, red = 0, neu = 0;
+        for (const [name, z] of Object.entries(zones)) {
+          if (z.owner === 2) blue++;
+          else if (z.owner === 1) red++;
+          else neu++;
+          if (z.x == null || z.z == null) continue;
+
+          const basePos = dcsToScene(z.x, z.z, 0);
+          const groundY = sampleTerrainY(basePos.x, basePos.z, 0.5);
+          const pos = new THREE.Vector3(basePos.x, groundY + 0.55, basePos.z);
+          const color = z.owner === 2 ? 0x3b82f6 : (z.owner === 1 ? 0xef4444 : 0x94a3b8);
+
+          const orb = new THREE.Mesh(
+            new THREE.SphereGeometry(z.kind === 'AIRBASE' ? 0.65 : 0.42, 12, 12),
+            new THREE.MeshBasicMaterial({ color })
+          );
+          orb.position.copy(pos);
+          orb.userData = { name, z };
+          liveGroup.add(orb);
+          clickableMeshes.push(orb);
+
+          // Vertical beacon pillar
+          const pillarH = z.kind === 'AIRBASE' ? 3.0 : 1.6;
+          const pillar = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.06, 0.06, pillarH, 6),
+            new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.55 })
+          );
+          pillar.position.set(pos.x, pos.y + pillarH / 2, pos.z);
+          liveGroup.add(pillar);
+
+          // SAM ring draped over 3D terrain elevation
+          if ((z.samLevel || 0) > 0) {
+            const rad = (z.samLevel === 3 ? 6.0 : (z.samLevel === 2 ? 3.8 : 1.8));
+            const segs = 36;
+            const ringPts = [];
+            for (let i = 0; i < segs; i++) {
+              const ang = (i / segs) * Math.PI * 2;
+              const rx = pos.x + Math.cos(ang) * rad;
+              const rz = pos.z + Math.sin(ang) * rad;
+              const ry = sampleTerrainY(rx, rz, groundY) + 0.22;
+              ringPts.push(new THREE.Vector3(rx, ry, rz));
+            }
+            const ringLine = new THREE.LineLoop(
+              new THREE.BufferGeometry().setFromPoints(ringPts),
+              new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.72 })
+            );
+            liveGroup.add(ringLine);
+          }
+
+          if (z.kind === 'AIRBASE' || z.hop === 0 || z.isolated) {
+            labelItems.push({
+              name,
+              owner: z.owner,
+              isolated: z.isolated,
+              pos: new THREE.Vector3(pos.x, pos.y + pillarH + 0.4, pos.z)
+            });
+          }
+        }
+
+        // Units
+        const units = data.units || [];
+        for (const u of units) {
+          if (u.x == null || u.z == null) continue;
+          const altY = u.category === 'air' ? 3.2 : (u.category === 'helo' ? 2.2 : 1.0);
+          const pos = dcsToScene(u.x, u.z, altY);
+          const col = u.side === 2 ? 0x60a5fa : 0xf87171;
+          const m = new THREE.Mesh(
+            new THREE.ConeGeometry(0.28, 0.7, 4),
+            new THREE.MeshBasicMaterial({ color: col })
+          );
+          m.position.copy(pos);
+          liveGroup.add(m);
+        }
+
+        document.getElementById('hudZones').textContent = `${blue}B / ${red}R / ${neu}N`;
+        document.getElementById('hudRaas').textContent = Object.keys(data.raasBattles || {}).length;
+        document.getElementById('hudUnits').textContent = units.length;
+      } catch (e) {}
+    }
+
+    // Raycast click on zones
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    renderer.domElement.addEventListener('click', (ev) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(clickableMeshes);
+      const insp = document.getElementById('inspector');
+      if (hits.length) {
+        const { name, z } = hits[0].object.userData;
+        document.getElementById('inspTitle').textContent = name;
+        const sideTxt = z.owner === 2 ? 'BLUE' : (z.owner === 1 ? 'RED' : 'NEUTRAL');
+        document.getElementById('inspMeta').innerHTML =
+          `Coalición: <b>${sideTxt}</b> (${z.kind})<br>` +
+          `Suministro: <b>${Math.round(z.supply || 0)}</b> | Hop: <b>${z.hop ?? '-'}</b><br>` +
+          `SAM Nivel: <b>${z.samLevel || 0}</b> | Modo: <b>${z.mode || '-'}</b>` +
+          (z.isolated ? '<br><b style="color:#f59e0b">AISLADA (sin conexión a AIRBASE)</b>' : '');
+        insp.style.display = 'block';
+      } else {
+        insp.style.display = 'none';
+      }
+    });
+
+    // Calibration UI bindings
+    document.getElementById('btnCalib').onclick = () => {
+      document.getElementById('calibPanel').classList.toggle('open');
+    };
+    document.getElementById('btnLabels').onclick = (e) => {
+      showLabels = !showLabels;
+      e.target.textContent = 'Etiquetas: ' + (showLabels ? 'ON' : 'OFF');
+      labelsEl.style.display = showLabels ? 'block' : 'none';
+    };
+    for (const [id, key] of [['inZScale','zScale'],['inXScale','xScale'],['inWScale','wScale'],['inXOff','xOff'],['inZOff','zOff']]) {
+      const el = document.getElementById(id);
+      el.value = calib[key];
+      el.oninput = () => { calib[key] = parseFloat(el.value); applyCalib(); refreshState(); };
+    }
+    document.getElementById('btnRot').onclick = () => { calib.rot90 = (calib.rot90 + 1) % 4; applyCalib(); refreshState(); };
+    document.getElementById('btnFlipX').onclick = () => { calib.flipX = !calib.flipX; applyCalib(); refreshState(); };
+    document.getElementById('btnResetCalib').onclick = () => {
+      Object.assign(calib, { zScale: 1.2, xScale: 1.0, wScale: 1.0, xOff: 0, zOff: 0, rot90: 0, flipX: false });
+      for (const [id, key] of [['inZScale','zScale'],['inXScale','xScale'],['inWScale','wScale'],['inXOff','xOff'],['inZOff','zOff']]) {
+        document.getElementById(id).value = calib[key];
+      }
+      applyCalib();
+      refreshState();
+    };
+
+    function updateLabels() {
+      if (!showLabels) return;
+      const w = viewport.clientWidth;
+      const h = viewport.clientHeight;
+      labelsEl.innerHTML = '';
+      const frag = document.createDocumentFragment();
+      for (const item of labelItems) {
+        const p = item.pos.clone().project(camera);
+        if (p.z > 1) continue;
+        const sx = (p.x * 0.5 + 0.5) * w;
+        const sy = (-p.y * 0.5 + 0.5) * h;
+        if (sx < 0 || sx > w || sy < 0 || sy > h) continue;
+        const div = document.createElement('div');
+        div.className = 'zone-label ' + (item.isolated ? 'iso' : (item.owner === 2 ? 'blue' : (item.owner === 1 ? 'red' : '')));
+        div.style.left = sx + 'px';
+        div.style.top = sy + 'px';
+        div.textContent = item.isolated ? `${item.name} [AISLADA]` : item.name;
+        frag.appendChild(div);
+      }
+      labelsEl.appendChild(frag);
+    }
+
+    window.addEventListener('resize', () => {
+      camera.aspect = viewport.clientWidth / viewport.clientHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(viewport.clientWidth, viewport.clientHeight);
+      composer.setSize(viewport.clientWidth, viewport.clientHeight);
+    });
+
+    function animate() {
+      requestAnimationFrame(animate);
+      controls.update();
+      updateLabels();
+      composer.render();
+    }
+
+    await loadMapData();
+    await refreshState();
+    setInterval(refreshState, 5000);
+    animate();
+  </script>
+</body>
+</html>

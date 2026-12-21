@@ -389,7 +389,15 @@ class TacMapHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == "/" or parsed.path == "/index.html":
+            self._send_file(STATIC_DIR / "landing.html", "text/html; charset=utf-8")
+        elif parsed.path == "/tacmap" or parsed.path == "/tacmap.html":
             self._send_file(STATIC_DIR / "index.html", "text/html; charset=utf-8")
+        elif parsed.path == "/tacmap3d" or parsed.path == "/tacmap3d.html":
+            self._send_file(STATIC_DIR / "tacmap3d.html", "text/html; charset=utf-8")
+        elif parsed.path == "/static/hero-bg.jpg":
+            self._send_file(STATIC_DIR / "hero-bg.jpg", "image/jpeg")
+        elif parsed.path == "/static/terrain-7172.stl":
+            self._send_file(STATIC_DIR / "terrain-7172.stl", "application/octet-stream")
         elif parsed.path == "/api/state":
             self._send_json(load_state())
         elif parsed.path == "/api/events":

@@ -30,10 +30,14 @@ RD.CONFIG = {
   PLAYER_F10_OVERLAY_ENABLED = true, -- coalition-scoped Fog-of-War player overlay (status rings, logistics flow, FoW RAAS)
   DRAW_FRONTLINE_LINES   = true, -- dynamic RED/BLUE dashed frontline on F10 map for all players
   PLAYER_F10_OVERLAY_REFRESH_SEC = 5, -- min seconds between full player F10 overlay rebuilds
-  FRONTLINE_MAX_GAP_M    = 180000, -- max segment gap when chaining frontline zones
+  FRONTLINE_MAX_GAP_M    = 85000,  -- max segment gap (85 km) when chaining frontline zones via MSF
   FRONTLINE_ENEMY_DIST_M = 65000,  -- include zones within 65 km of closest enemy even if hop > 0
   FRONTLINE_OFFSET_FRAC  = 0.36,   -- shift each side 36% toward closest enemy (keeps ~28% corridor)
   FRONTLINE_MAX_OFFSET_M = 18000,  -- cap inward shift in meters
+  DYNAMIC_FARP_HELO_STOCK = {
+    ["UH-60L"]     = 4,
+    ["UH-60L_DAP"] = 4,
+  },
   -- Mission & Paths
   MISSION_NAME           = "RealismoDinamico1_0",
   DCS_INSTALL_FOLDER     = (lfs and lfs.currentdir and lfs.currentdir():gsub("[\\/]+$", ""))
@@ -476,6 +480,7 @@ RD.Templates = {
   carrierGroups = { [coalition.side.BLUE] = nil, [coalition.side.RED] = nil }, -- per-side ("CARRIER GROUP" / "RED CARRIER GROUP")
   carrierAir    = { CAP = nil, CAS = nil, SEAD = nil, STRIKE = nil }, -- shared F/A-18C carrier squadrons
   ifv      = { [coalition.side.BLUE] = nil, [coalition.side.RED] = nil },
+  ifvPool  = { [coalition.side.BLUE] = {},  [coalition.side.RED] = {} },
   ift      = { [coalition.side.BLUE] = nil, [coalition.side.RED] = nil },
   arty     = { [coalition.side.BLUE] = nil, [coalition.side.RED] = nil },
   sam      = { [coalition.side.BLUE] = {},  [coalition.side.RED] = {} }, -- [1]=SSAM, [2]=MSAM, [3]=LSAM
@@ -527,6 +532,7 @@ function RD.ScanTemplates()
         RD.Templates.awacs[sideId] = RD.Templates.awacs[sideId] or gname
       elseif parsed.type == "IFV" then
         RD.Templates.ifv[sideId] = RD.Templates.ifv[sideId] or gname
+        table.insert(RD.Templates.ifvPool[sideId], gname)
       elseif parsed.type == "IFT" then
         RD.Templates.ift[sideId] = RD.Templates.ift[sideId] or gname
       elseif parsed.type == "ARTY" then
@@ -1279,6 +1285,39 @@ function RD.BuildAdjacency()
   end
 end
 
+function RD.UpdateSupplyConnectivity()
+  local connected = {}
+  for _, sideId in ipairs({ coalition.side.BLUE, coalition.side.RED }) do
+    local queue = {}
+    for _, z in ipairs(RD.ZoneList or {}) do
+      if z.owner == sideId and z.kind == "AIRBASE" then
+        connected[z.name] = true
+        table.insert(queue, z)
+      end
+    end
+    local head = 1
+    while head <= #queue do
+      local cur = queue[head]; head = head + 1
+      for _, nName in ipairs(cur.neighbors or {}) do
+        local nb = RD.Zones[nName]
+        if nb and nb.owner == sideId and not connected[nb.name] then
+          connected[nb.name] = true
+          table.insert(queue, nb)
+        end
+      end
+    end
+  end
+
+  for _, z in ipairs(RD.ZoneList or {}) do
+    local isOwned = (z.owner == coalition.side.BLUE or z.owner == coalition.side.RED)
+    local nowIso = isOwned and not (connected[z.name] == true) or false
+    if z.isolated ~= nowIso then
+      z.isolated = nowIso
+      logInfo("Supply connectivity: %s is now %s.", z.name, nowIso and "ISOLATED (cut off from AIRBASE)" or "CONNECTED")
+    end
+  end
+end
+
 function RD.UpdateFrontlineHops()
   local queue = {}
   for _, z in ipairs(RD.ZoneList) do
@@ -1304,6 +1343,8 @@ function RD.UpdateFrontlineHops()
       end
     end
   end
+
+  RD.UpdateSupplyConnectivity()
 
   for _, z in ipairs(RD.ZoneList) do
     local isRear = (z.hop >= RD.CONFIG.REAR_HOP_THRESHOLD)
@@ -1773,7 +1814,7 @@ function RD.DrawFrontlineLines()
   RD.FrontlineDrawIds = {}
   if RD.CONFIG.DRAW_FRONTLINE_LINES == false then return end
 
-  local maxGap = RD.CONFIG.FRONTLINE_MAX_GAP_M or 180000
+  local maxGap = RD.CONFIG.FRONTLINE_MAX_GAP_M or 85000
   local maxGapSq = maxGap * maxGap
   local enemyDistMax = RD.CONFIG.FRONTLINE_ENEMY_DIST_M or 65000
   local offsetFrac = RD.CONFIG.FRONTLINE_OFFSET_FRAC or 0.36
@@ -1783,6 +1824,46 @@ function RD.DrawFrontlineLines()
     RD._NextMarkId = (RD._NextMarkId or 90000) + 1
     table.insert(RD.FrontlineDrawIds, RD._NextMarkId)
     return RD._NextMarkId
+  end
+
+  -- Connect frontline points into a Minimum Spanning Forest bounded by maxGapSq
+  -- so diagonal fronts and isolated pockets follow geography without zig-zags.
+  local function drawPointForest(pts, color, lineType)
+    local n = #pts
+    if n < 2 then return end
+    local visited = {}
+    for startIdx = 1, n do
+      if not visited[startIdx] then
+        visited[startIdx] = true
+        local comp = { startIdx }
+        while true do
+          local bestU, bestV, bestDistSq = nil, nil, maxGapSq
+          for _, u in ipairs(comp) do
+            local pu = pts[u].vec3
+            for v = 1, n do
+              if not visited[v] then
+                local pv = pts[v].vec3
+                local dx = pv.x - pu.x
+                local dz = pv.z - pu.z
+                local dSq = dx * dx + dz * dz
+                if dSq <= bestDistSq then
+                  bestDistSq = dSq
+                  bestU = u
+                  bestV = v
+                end
+              end
+            end
+          end
+          if not bestV then break end
+          visited[bestV] = true
+          table.insert(comp, bestV)
+          local pA, pB = pts[bestU].vec3, pts[bestV].vec3
+          pcall(function()
+            trigger.action.lineToAll(-1, nextFrontMarkId(), pA, pB, color, lineType, true)
+          end)
+        end
+      end
+    end
   end
 
   local sides = {
@@ -1842,40 +1923,11 @@ function RD.DrawFrontlineLines()
       end
     end
 
-    if #pts >= 2 then
-      -- Order continuously from south to north (DCS Caucasus X axis)
-      table.sort(pts, function(a, b) return a.vec3.x < b.vec3.x end)
-      for i = 1, #pts - 1 do
-        local pA = pts[i].vec3
-        local pB = pts[i + 1].vec3
-        local dx = pB.x - pA.x
-        local dz = pB.z - pA.z
-        if (dx * dx + dz * dz) <= maxGapSq then
-          local col = cfg.color
-          pcall(function()
-            trigger.action.lineToAll(-1, nextFrontMarkId(), pA, pB, col, 2, true)
-          end)
-        end
-      end
-    end
+    drawPointForest(pts, cfg.color, 2)
   end
 
   -- White dotted center line (no-man's-land) between BLUE and RED frontlines
-  if #midPts >= 2 then
-    table.sort(midPts, function(a, b) return a.vec3.x < b.vec3.x end)
-    local whiteCol = { 1.0, 1.0, 1.0, 0.85 }
-    for i = 1, #midPts - 1 do
-      local pA = midPts[i].vec3
-      local pB = midPts[i + 1].vec3
-      local dx = pB.x - pA.x
-      local dz = pB.z - pA.z
-      if (dx * dx + dz * dz) <= maxGapSq then
-        pcall(function()
-          trigger.action.lineToAll(-1, nextFrontMarkId(), pA, pB, whiteCol, 3, true)
-        end)
-      end
-    end
-  end
+  drawPointForest(midPts, { 1.0, 1.0, 1.0, 0.85 }, 3)
 end
 
 function RD.DrawPlayerTacticalOverlay(force)
@@ -2309,6 +2361,20 @@ local function findSafeBaseStaticCoord(z, key)
   return cand0
 end
 
+local function populateDynamicFARPStock(alias)
+  if not (Airbase and Airbase.getByName and alias) then return false end
+  local ab = Airbase.getByName(alias)
+  local wh = ab and ab.getWarehouse and ab:getWarehouse()
+  if not wh then return false end
+  local stockCfg = RD.CONFIG.DYNAMIC_FARP_HELO_STOCK or { ["UH-60L"] = 4, ["UH-60L_DAP"] = 4 }
+  for itemType, count in pairs(stockCfg) do
+    if type(count) == "number" and count > 0 then
+      pcall(function() wh:setItem(itemType, count) end)
+    end
+  end
+  return true
+end
+
 local function spawnDynamicFARP(tplName, countryId, coord, headingDeg, alias, callsignId)
   local tplEntry = _DATABASE and _DATABASE.Templates and _DATABASE.Templates.Statics and _DATABASE.Templates.Statics[tplName]
   local srcUnit = tplEntry and tplEntry.UnitTemplate
@@ -2338,6 +2404,9 @@ local function spawnDynamicFARP(tplName, countryId, coord, headingDeg, alias, ca
   }
   local spawned = coalition.addGroup(countryId, -1, grp)
   if not spawned then return nil end
+  if not populateDynamicFARPStock(alias) and SCHEDULER then
+    SCHEDULER:New(nil, function() populateDynamicFARPStock(alias) end, {}, 0.5)
+  end
   local st = _DATABASE and _DATABASE.AddStatic and _DATABASE:AddStatic(alias) or nil
   return st or STATIC:FindByName(alias, false)
 end
@@ -3700,6 +3769,7 @@ function RD.SaveState(reason)
         owner             = z.owner,
         kind              = z.kind,
         hop               = z.hop or 99,
+        isolated          = z.isolated == true,
         mode              = z.mode,
         x                 = z.coord and math.floor(z.coord.x) or nil,
         z                 = z.coord and math.floor(z.coord.z) or nil,
@@ -4087,7 +4157,22 @@ function RD.BuildTICRAASGrid(attacker, target, orderedLanes, offsetLateral)
   local function isValidLand(c)
     if not (land and land.getSurfaceType) then return true end
     local surf = land.getSurfaceType({ x = c.x, y = c.z })
-    return surf == land.SurfaceType.LAND or surf == land.SurfaceType.ROAD
+    if surf ~= land.SurfaceType.LAND and surf ~= land.SurfaceType.ROAD then
+      return false
+    end
+    -- Require 250 m dry-land clearance around the node so it never sits on a beach/coastline
+    for _, r in ipairs({ 120, 250 }) do
+      for hdg = 0, 315, 45 do
+        local rad = math.rad(hdg)
+        local sx = c.x + math.cos(rad) * r
+        local sz = c.z + math.sin(rad) * r
+        local st = land.getSurfaceType({ x = sx, y = sz })
+        if st == land.SurfaceType.WATER or st == land.SurfaceType.SHALLOW_WATER then
+          return false
+        end
+      end
+    end
+    return true
   end
 
   local function scoreCell(c)
@@ -4640,7 +4725,10 @@ function RD.StartTICRAASBattle(attacker, target, raas, resolveBattle)
   local function spawnSideForce(force, enemyForces)
     destroyForce(force)
     local sideCfg = RD.CONFIG.DEF[force.side]
-    local ifvTpl = (RD.Templates.ifv and RD.Templates.ifv[force.side]) or (sideCfg and sideCfg.ifvTemplate)
+    local pool = RD.Templates.ifvPool and RD.Templates.ifvPool[force.side]
+    local ifvTpl = (pool and #pool > 0) and pool[math.random(1, #pool)]
+      or (RD.Templates.ifv and RD.Templates.ifv[force.side])
+      or (sideCfg and sideCfg.ifvTemplate)
     if not ifvTpl then
       logInfo("RAAS WARN: missing IFV template for %s", sideName(force.side))
       return false
@@ -4649,8 +4737,25 @@ function RD.StartTICRAASBattle(attacker, target, raas, resolveBattle)
     local alias = string.format("RAAS_IFV_%s_%s_%d", sideName(force.side), force.roleTag, RD._RaasUnitSeq)
     local spawnCell, spawnIdx = getSpawnCell(force, enemyForces)
     local spawnCoord = spawnCell.coord
+    local function isSafeSpawnCoord(c)
+      if not (c and land and land.getSurfaceType) then return true end
+      local st = land.getSurfaceType({ x = c.x, y = c.z })
+      return st == land.SurfaceType.LAND or st == land.SurfaceType.ROAD
+    end
     if force.spawnOffsetM and force.spawnOffsetM > 0 then
-      spawnCoord = spawnCoord:Translate(force.spawnOffsetM, force.spawnOffsetHdg or 0)
+      local cand = spawnCoord:Translate(force.spawnOffsetM, force.spawnOffsetHdg or 0)
+      if isSafeSpawnCoord(cand) then
+        spawnCoord = cand
+      else
+        local baseHdg = force.spawnOffsetHdg or 0
+        for _, dHdg in ipairs({ 90, 270, 180 }) do
+          local alt = spawnCoord:Translate(force.spawnOffsetM, (baseHdg + dHdg) % 360)
+          if isSafeSpawnCoord(alt) then
+            spawnCoord = alt
+            break
+          end
+        end
+      end
     end
     local grp = SPAWN:NewWithAlias(ifvTpl, alias):SpawnFromCoordinate(spawnCoord)
     if grp and isGrpAlive(grp) then
@@ -4670,8 +4775,8 @@ function RD.StartTICRAASBattle(attacker, target, raas, resolveBattle)
       force.lastIfvEngageCoord = nil
       force.lastEngageTick = 0
       force.wave = (force.wave or 0) + 1
-      logInfo("RAAS %s (%s) wave #%d spawned IFV+embarked IFT at node #%d (%s)",
-        force.roleTag, sideName(force.side), force.wave, spawnIdx, spawnCell.lane)
+      logInfo("RAAS %s (%s) wave #%d spawned %s+embarked IFT at node #%d (%s)",
+        force.roleTag, sideName(force.side), force.wave, tostring(ifvTpl), spawnIdx, spawnCell.lane)
       return true
     end
     return false
@@ -7555,30 +7660,33 @@ function RD.EconomyTick()
     end
 
     if z.owner == coalition.side.BLUE or z.owner == coalition.side.RED then
-      -- 1a. Income with mild random variation and loss compensation
-      local inc = RD.CONFIG.BASE_INCOME_PER_TICK
-      if z.kind == "CITY" then
-        inc = inc * RD.CONFIG.CITY_INCOME_MULTIPLIER
-        if z.cityUpgrades and z.cityUpgrades[1] then
-          inc = inc + 300
+      -- 1a. Income with mild random variation and loss compensation (0 when isolated from friendly AIRBASE)
+      local inc = 0
+      if not z.isolated then
+        inc = RD.CONFIG.BASE_INCOME_PER_TICK
+        if z.kind == "CITY" then
+          inc = inc * RD.CONFIG.CITY_INCOME_MULTIPLIER
+          if z.cityUpgrades and z.cityUpgrades[1] then
+            inc = inc + 300
+          end
         end
-      end
-      if z.upgradeStatics and z.upgradeStatics[2] and z.upgradeStatics[2].IsAlive and z.upgradeStatics[2]:IsAlive() then
-        inc = inc + 200 -- UPGRADE 2 (af_hq) supply boost
-      end
-      for _, c in ipairs(z.boundCities or {}) do
-        inc = inc + (RD.CONFIG.BASE_INCOME_PER_TICK * ((RD.CONFIG.CITY_INCOME_MULTIPLIER or 1.5) - 1))
-        if c.cityUpgrades and c.cityUpgrades[1] then
-          inc = inc + 300
+        if z.upgradeStatics and z.upgradeStatics[2] and z.upgradeStatics[2].IsAlive and z.upgradeStatics[2]:IsAlive() then
+          inc = inc + 200 -- UPGRADE 2 (af_hq) supply boost
         end
+        for _, c in ipairs(z.boundCities or {}) do
+          inc = inc + (RD.CONFIG.BASE_INCOME_PER_TICK * ((RD.CONFIG.CITY_INCOME_MULTIPLIER or 1.5) - 1))
+          if c.cityUpgrades and c.cityUpgrades[1] then
+            inc = inc + 300
+          end
+        end
+        local incMult = (RD.SideBonuses[z.owner] and RD.SideBonuses[z.owner].incomeMult) or 1.0
+        if RD.CONFIG.LOSS_COMP_ENABLED and incMult > 1.0 and z.lowSupply then
+          incMult = incMult + (RD.CONFIG.LOSS_COMP_LOW_SUPPLY_BONUS or 0.15)
+        end
+        local jitterPct = RD.CONFIG.INCOME_JITTER_PCT or 0.12
+        local jitter = 1.0 + ((math.random() * 2.0 - 1.0) * jitterPct)
+        inc = inc * incMult * jitter
       end
-      local incMult = (RD.SideBonuses[z.owner] and RD.SideBonuses[z.owner].incomeMult) or 1.0
-      if RD.CONFIG.LOSS_COMP_ENABLED and incMult > 1.0 and z.lowSupply then
-        incMult = incMult + (RD.CONFIG.LOSS_COMP_LOW_SUPPLY_BONUS or 0.15)
-      end
-      local jitterPct = RD.CONFIG.INCOME_JITTER_PCT or 0.12
-      local jitter = 1.0 + ((math.random() * 2.0 - 1.0) * jitterPct)
-      inc = inc * incMult * jitter
 
       local rawSupply = (z.supply or 0) + inc
       if rawSupply > RD.CONFIG.MAX_SUPPLY then
@@ -7698,7 +7806,7 @@ function RD.EconomyTick()
   for _, sideId in ipairs({ coalition.side.BLUE, coalition.side.RED }) do
     local candidates = {}
     for _, z in ipairs(RD.ZoneList) do
-      if z.owner == sideId and RD.CONFIG.CONVOY_ATTACK_KINDS[z.kind] and z.state == "IDLE" then
+      if z.owner == sideId and RD.CONFIG.CONVOY_ATTACK_KINDS[z.kind] and z.state == "IDLE" and not z.isolated then
         for _, nName in ipairs(z.neighbors) do
           local nb = RD.Zones[nName]
           local isCounter = (z.counterAttackTarget == nName) and ((z.counterAttackUntilTick or 0) >= (RD.HeartbeatTicks or 0))
@@ -7788,7 +7896,7 @@ function RD.EconomyTick()
           logEconomy("zone=%s mode=%s event=BUILD_QUEUE action=CANCEL item=%s refund=0 reason=owner_changed",
             z.name, mode, buildItemLabel(z.activeBuild))
           z.activeBuild = nil
-        elseif not z.lowSupply then
+        elseif not z.lowSupply and not z.isolated then
           z.activeBuild.ticksRemaining = (z.activeBuild.ticksRemaining or 1) - 1
           if z.activeBuild.ticksRemaining <= 0 then
             local finished = z.activeBuild
@@ -7796,7 +7904,7 @@ function RD.EconomyTick()
             executeBuildCompletion(z, finished)
           end
         end
-      elseif z.state == "IDLE" and not z.lowSupply then
+      elseif z.state == "IDLE" and not z.lowSupply and not z.isolated then
         -- 3c. Pop queued item or select next tech-tree build respecting z.mode and side SAM caps
         local disc = (RD.SideBonuses[z.owner] and RD.SideBonuses[z.owner].attackDiscount) or 0
         local reserve = frontlineAttackers[z.name] and math.max(5000, RD.CONFIG.ATTACK_SUPPLY_COST - disc) or 0

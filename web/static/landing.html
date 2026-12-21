@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Realismo Dinámico 1.0 — Teatro Dinámico 24/7</title>
+  <style>
+    :root {
+      --bg: #070b11;
+      --panel: rgba(12, 18, 28, 0.78);
+      --panel-hover: rgba(19, 28, 44, 0.88);
+      --border: rgba(148, 163, 184, 0.22);
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --blue: #3b82f6;
+      --red: #ef4444;
+      --cyan: #06b6d4;
+      --green: #10b981;
+      --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+      color: var(--text);
+      min-height: 100vh;
+      background: var(--bg);
+      overflow-x: hidden;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+    }
+    .hero-bg {
+      position: fixed;
+      inset: 0;
+      background:
+        linear-gradient(180deg, rgba(7, 11, 17, 0.35) 0%, rgba(7, 11, 17, 0.55) 45%, rgba(7, 11, 17, 0.94) 100%),
+        radial-gradient(circle at 50% 28%, rgba(6, 182, 212, 0.12), transparent 60%),
+        url('/static/hero-bg.jpg') center center / cover no-repeat;
+      z-index: -1;
+    }
+
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 18px 32px;
+      backdrop-filter: blur(8px);
+      background: rgba(7, 11, 17, 0.45);
+      border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      letter-spacing: 1px;
+      font-size: 14px;
+      text-transform: uppercase;
+    }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+    .status-pill.live { color: var(--green); border-color: rgba(16, 185, 129, 0.45); }
+    .status-pill.live .dot { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .status-pill.demo { color: var(--amber); border-color: rgba(245, 158, 11, 0.45); }
+    .status-pill.demo .dot { background: var(--amber); }
+
+    .container {
+      flex: 1;
+      max-width: 1120px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 48px 24px 40px;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      gap: 32px;
+    }
+
+    .hero-panel {
+      max-width: 680px;
+      padding: 28px 30px;
+      border-radius: 16px;
+      background: rgba(8, 12, 18, 0.72);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(12px);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    }
+    .eyebrow {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 1.6px;
+      text-transform: uppercase;
+      color: var(--cyan);
+      margin-bottom: 10px;
+    }
+    h1 {
+      font-size: clamp(28px, 4.5vw, 44px);
+      font-weight: 800;
+      line-height: 1.1;
+      letter-spacing: 0.5px;
+      margin-bottom: 12px;
+    }
+    h1 span.blue { color: #60a5fa; }
+    h1 span.red { color: #f87171; }
+    .subtitle {
+      font-size: 15px;
+      line-height: 1.6;
+      color: #cbd5e1;
+      margin-bottom: 22px;
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+    }
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 13px 24px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #2563eb 0%, #06b6d4 100%);
+      color: #fff;
+      font-weight: 700;
+      font-size: 14px;
+      text-decoration: none;
+      letter-spacing: 0.3px;
+      box-shadow: 0 8px 24px rgba(37, 99, 235, 0.35);
+      transition: transform 0.15s ease, box-shadow 0.15s ease;
+    }
+    .btn-primary:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 12px 28px rgba(6, 182, 212, 0.45);
+    }
+    .btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 18px;
+      border-radius: 10px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-weight: 600;
+      font-size: 13px;
+      text-decoration: none;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .btn-secondary:hover {
+      background: var(--panel-hover);
+      border-color: rgba(148, 163, 184, 0.45);
+    }
+
+    .stats-row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 14px;
+    }
+    .card {
+      padding: 16px 18px;
+      border-radius: 12px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(10px);
+    }
+    .card-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    .card-value {
+      font-size: 20px;
+      font-weight: 800;
+      margin-bottom: 4px;
+    }
+    .card-desc {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    footer {
+      padding: 14px 32px;
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      background: rgba(7, 11, 17, 0.75);
+      border-top: 1px solid rgba(148, 163, 184, 0.12);
+    }
+  </style>
+</head>
+<body>
+  <div class="hero-bg"></div>
+
+  <header>
+    <div class="brand">
+      <span>Realismo Dinámico 1.0</span>
+    </div>
+    <div id="liveBadge" class="status-pill">
+      <span class="dot"></span>
+      <span id="liveText">Conectando con el teatro...</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero-panel">
+      <span class="eyebrow">Caucasus • Persistent DCS Campaign 24/7</span>
+      <h1><span class="blue">BLUE</span> vs <span class="red">RED</span><br />Campaña Dinámica</h1>
+      <p class="subtitle">
+        Teatro de operaciones persistente con batallas mecanizadas RAAS de 6 nodos,
+        economía logística v3, red IAMD/SAM con navmesh dinámico, operaciones embarcadas y radio SRS en vivo.
+      </p>
+      <div class="actions">
+        <a class="btn-primary" href="/tacmap">Abrir TacMap C4ISR &rarr;</a>
+        <a class="btn-secondary" href="/tacmap3d">Vista 3D (STL) &rarr;</a>
+        <a class="btn-secondary" href="#resumen" onclick="document.getElementById('cards').scrollIntoView({behavior:'smooth'}); return false;">Estado del Teatro</a>
+      </div>
+    </section>
+
+    <section id="cards" class="stats-row">
+      <div class="card">
+        <div class="card-title">Control Territorial</div>
+        <div class="card-value" id="statZones">—</div>
+        <div class="card-desc">Zonas activas entre Blue, Red y Neutral en el Cáucaso.</div>
+      </div>
+      <div class="card">
+        <div class="card-title">Conflictos RAAS</div>
+        <div class="card-value" id="statBattles">—</div>
+        <div class="card-desc">Batallas activas con tickets zero-sum (400 totales).</div>
+      </div>
+      <div class="card">
+        <div class="card-title">Unidades en Vivo</div>
+        <div class="card-value" id="statUnits">—</div>
+        <div class="card-desc">Grupos aéreos, SAM, convoys y helicópteros en vuelo.</div>
+      </div>
+      <div class="card">
+        <div class="card-title">Radio &amp; C4ISR</div>
+        <div class="card-value">251.0 / 124.0 AM</div>
+        <div class="card-desc">SkyEye AWACS/GCI y Comandante IA de logística en SRS.</div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <span>RealismoDinamico 1.0 • MOOSE + TIC + AIEN</span>
+    <span><a href="/tacmap" style="color:#60a5fa; text-decoration:none;">Ir directo al TacMap &rarr;</a></span>
+  </footer>
+
+  <script>
+    async function refreshSummary() {
+      const badge = document.getElementById("liveBadge");
+      const text = document.getElementById("liveText");
+      try {
+        const res = await fetch("/api/state", { cache: "no-store" });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json();
+
+        const zones = Object.values(data.zones || {});
+        let blue = 0, red = 0, neu = 0;
+        for (const z of zones) {
+          if (z.owner === 2) blue++;
+          else if (z.owner === 1) red++;
+          else neu++;
+        }
+        document.getElementById("statZones").innerHTML =
+          `<span style="color:#60a5fa">${blue}</span> / <span style="color:#f87171">${red}</span> / <span style="color:#94a3b8">${neu}</span>`;
+
+        const battles = Object.keys(data.raasBattles || {}).length;
+        document.getElementById("statBattles").textContent = battles + " activas";
+
+        const units = (data.units || []).length;
+        document.getElementById("statUnits").textContent = units + " grupos";
+
+        badge.classList.remove("live", "demo");
+        if (data.source === "demo" || data.source === "error") {
+          badge.classList.add("demo");
+          text.textContent = "MODO DEMO / SIN GUARDADO";
+        } else if (data.dcsLive) {
+          badge.classList.add("live");
+          text.textContent = "DCS EN VIVO • 24/7";
+        } else {
+          text.textContent = "ÚLTIMO ESTADO GUARDADO";
+        }
+      } catch (e) {
+        text.textContent = "Servidor en espera";
+      }
+    }
+    refreshSummary();
+    setInterval(refreshSummary, 8000);
+  </script>
+</body>
+</html>

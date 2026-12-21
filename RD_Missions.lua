@@ -146,6 +146,32 @@ local function findMissionById(id)
   return nil, nil
 end
 
+local function assignMissionCode(sideId)
+  local used = {}
+  for _, m in ipairs(M.Board[sideId] or {}) do
+    if m.code then used[m.code] = true end
+  end
+  for a = 1, 4 do
+    for b = 1, 4 do
+      for c = 1, 4 do
+        local code = string.format("%d%d%d", a, b, c)
+        if not used[code] then return code end
+      end
+    end
+  end
+  return nil
+end
+
+local function findMissionByCode(sideId, codeStr)
+  local target = tostring(codeStr or "")
+  for _, m in ipairs(M.Board[sideId] or {}) do
+    if m.code == target then
+      return m, sideId
+    end
+  end
+  return nil, nil
+end
+
 local function getZoneTargetStatic(z)
   if not z then return nil end
   if z.kind == "CITY" and z.cityUpgrades then
@@ -522,6 +548,7 @@ function M.AddMission(sideId, mType, z, targetRef, coord, desc, ttlOverride)
   local ttl = (ttlOverride ~= nil) and ttlOverride or (M.CONFIG.DEFAULT_TTL_TICKS or 2)
   local rec = {
     id            = id,
+    code          = assignMissionCode(sideId),
     side          = sideId,
     type          = mType,
     state         = "OPEN",
@@ -1199,6 +1226,12 @@ function M.AcceptMission(playerName, sideId, missionId, groupObj)
   end
 
   local m, mSide = findMissionById(missionId)
+  if not m and missionId ~= nil then
+    local byCode, cSide = findMissionByCode(sideId, tostring(missionId))
+    if byCode then
+      m, mSide = byCode, cSide
+    end
+  end
   if not m or mSide ~= sideId or m.state ~= "OPEN" then
     notifyGroup(groupObj, string.format("Mission #%s is not available.", tostring(missionId)), 8)
     return false
@@ -1262,13 +1295,15 @@ function M.PrintBoard(sideId, groupObj)
       elseif m.state == "PLAYER_ASSIGNED" then
         statusStr = "PLAYER: " .. tostring(m.assignedTo)
       end
-      table.insert(lines, string.format("#%d [%s] %s — %s | %s", m.id, m.type, m.targetZone, statusStr, m.description))
+      if not m.code then m.code = assignMissionCode(sideId) end
+      table.insert(lines, string.format("[%s | #%d] [%s] %s — %s | %s",
+        tostring(m.code or "---"), m.id, m.type, m.targetZone, statusStr, m.description))
     end
   end
   if count == 0 then
     table.insert(lines, "No active missions. New tasks generate on campaign events / 5-min ticks.")
   else
-    table.insert(lines, "Tip: Place F10 mark 'accept:<id>' or use F10 Radio -> Missions.")
+    table.insert(lines, "Tip: Use F10 Radio -> Missions -> Select Mission (Code F1-F4) or F10 mark 'accept:<id>'.")
   end
   notifyGroup(groupObj, table.concat(lines, "\n"), 18)
 end
@@ -1347,6 +1382,25 @@ local function buildPlayerMenu(unitObj)
   MENU_GROUP_COMMAND:New(grp, "Accept Next Open Mission", root, function()
     M.AcceptFirstOpen(playerName, sideId, grp)
   end)
+  local codeMenu = MENU_GROUP:New(grp, "Select Mission (Code F1-F4)", root)
+  local digits = { "1", "2", "3", "4" }
+  for _, d1 in ipairs(digits) do
+    local sub1 = MENU_GROUP:New(grp, d1, codeMenu)
+    for _, d2 in ipairs(digits) do
+      local sub2 = MENU_GROUP:New(grp, d2, sub1)
+      for _, d3 in ipairs(digits) do
+        local code = d1 .. d2 .. d3
+        MENU_GROUP_COMMAND:New(grp, d3, sub2, function()
+          local m = findMissionByCode(sideId, code)
+          if not m then
+            notifyGroup(grp, string.format("No mission found for code %s.", code), 6)
+            return
+          end
+          M.AcceptMission(playerName, sideId, m.id, grp)
+        end)
+      end
+    end
+  end
   MENU_GROUP_COMMAND:New(grp, "My Active Mission", root, function()
     M.PrintActive(playerName, grp)
   end)
